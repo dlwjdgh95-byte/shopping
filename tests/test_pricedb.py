@@ -364,7 +364,7 @@ def test_currency_change_is_not_a_price_change(db):
     assert db.execute("SELECT currency FROM shops").fetchone() == ("GBP",)
 
 
-@pytest.mark.parametrize("price, regular, low, p90, alerted, expected", [
+@pytest.mark.parametrize("price, regular, low, usual, alerted, expected", [
     (60, 100, 60, None, None, True),
     (70, 100, 70, None, None, False),   # 얕은 할인
     (50, 100, 50, 60, None, False),     # 이 몰은 더 깊게 내린다
@@ -373,8 +373,8 @@ def test_currency_change_is_not_a_price_change(db):
     (50, 100, 50, None, 60, True),      # 더 내려갔다
     (50, None, 50, None, None, False),
 ])
-def test_lowest(price, regular, low, p90, alerted, expected):
-    assert lowest.is_lowest(price, regular, low, p90, alerted) is expected
+def test_lowest(price, regular, low, usual, alerted, expected):
+    assert lowest.is_lowest(price, regular, low, usual, alerted) is expected
 
 
 def test_since_text():
@@ -446,11 +446,11 @@ def test_cafe24_wanted_page_wins_over_list(monkeypatch):
     assert (p.title, p.variants[0].price) == ("울 니트", 9000000)
 
 
-def test_deep_discount_counts_only_what_was_read(db):
+def test_discount_depth_counts_only_what_was_read(db):
     store.save(db, "2026-01-01", "몰", catalog({i: (100 - i, 100, True) for i in range(1, 21)}))
-    assert lowest.deep(db, HOST) == 18
-    assert lowest.deep(db, HOST, set(range(1, 11))) == 9
-    assert lowest.deep(db, HOST, {1, 2}) is None
+    assert lowest.depth(db, HOST) == (10, 18)
+    assert lowest.depth(db, HOST, set(range(1, 11))) == (5, 9)
+    assert lowest.depth(db, HOST, {1, 2}) == (None, None)
 
 
 def test_lost_pick_is_reported_once(db, monkeypatch):

@@ -136,7 +136,7 @@ def message(s: State, day: str, best: int | None, won: dict[str, float]) -> str:
         lines.append(f"{amount}(배송비와 세금 별도)")
     lines.append(f"내 사이즈 재고: {', '.join(s.sizes)}")
     if best and best > off:
-        lines.append(f"이 몰에는 {best}% 넘게 내린 상품도 있어 더 내려갈 수 있습니다.")
+        lines.append(f"이 몰에는 {best}% 이상 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
 
 
