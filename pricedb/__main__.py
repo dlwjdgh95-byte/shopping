@@ -58,7 +58,6 @@ def main() -> int:
     args = ap.parse_args()
 
     shops = yaml.safe_load((ROOT / "data/shops.yaml").read_text(encoding="utf-8"))["shops"]
-    shops = [s for s in shops if not s.get("skip")]
     if args.only:
         shops = [s for s in shops if s["host"] in args.only]
     day = dt.datetime.now(KST).date().isoformat()
