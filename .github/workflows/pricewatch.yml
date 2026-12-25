@@ -1,0 +1,39 @@
+name: pricewatch
+
+# 매시 정각 근처(GitHub 예약 실행은 몇 분 늦을 수 있음). 손으로도 실행 가능.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pricewatch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - name: 감시 실행
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 -m pricewatch
+      - name: 알린 딜 기록 저장
+        run: |
+          if [ -n "$(git status --porcelain data/watch_state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/watch_state.json
+            git commit -m "pricewatch: 알림 기록 갱신"
+            git push
+          fi
