@@ -478,17 +478,23 @@ def test_pick_without_list_price_uses_highest_seen(db):
     assert (s.price, s.regular, s.low) == (5000, 10000, 5000)
 
 
-@pytest.mark.parametrize("other, alerted", [(8000, True), (4000, False)])
-def test_only_the_cheapest_shop_alerts(db, monkeypatch, other, alerted):
-    monkeypatch.setattr(picks, "load", lambda: [pick(), pick(host="other.test", shop="다른 몰")])
+def test_one_alert_per_product_points_to_the_cheapest(db, monkeypatch):
+    monkeypatch.setattr(picks, "load", lambda: [pick(), pick(host="other.test", shop="다른 몰"), pick(host="down.test", shop="닫힌 몰")])
     monkeypatch.setattr(picks, "rates", lambda: {"USD": 1300.0, "GBP": 1700.0})
     monkeypatch.setattr(picks, "korea_price", lambda p, v: None)
-    store.save(db, "2026-01-01", "몰", catalog({1: (5000, 10000, True)}))
-    rival = catalog({2: (other, None, True)})
-    rival.host, rival.products[2].handle = "other.test", "h1"
-    store.save(db, "2026-01-01", "다른 몰", rival)
     sent = []
-    picks.run(db, "2026-01-01", lambda text: sent.append(text) or True, {1, 2})
-    assert bool(sent) is alerted
-    if alerted:
-        assert "다른 곳: 다른 몰 약 146,000원" in sent[0]
+
+    def day(d, mine, other):
+        store.save(db, d, "몰", catalog({1: mine}))
+        rival = catalog({2: other})
+        rival.host, rival.products[2].handle = "other.test", "h1"
+        store.save(db, d, "다른 몰", rival)
+        return picks.run(db, d, lambda text: sent.append(text) or True, {1, 2})
+
+    assert day("2026-01-01", (5000, 10000, True), (8000, None, True)) == 1
+    assert "다른 곳: 다른 몰 약 146,000원" in sent[0] and "비교에서 빠진 곳: 닫힌 몰" in sent[0]
+    # 알린 가게가 품절되고 더 비싼 가게가 최저가가 되어도 알리지 않는다
+    assert day("2026-01-02", (5000, 10000, False), (5500, 11000, True)) == 0
+    # 할인 조건에는 안 들지만 더 싼 가게가 있으면 맨 위에 적는다
+    assert day("2026-01-03", (4500, 10000, True), (4000, 4100, True)) == 1
+    assert sent[1].splitlines()[1].startswith("지금 더 싼 곳: 다른 몰 약 78,000원")

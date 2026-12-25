@@ -139,7 +139,8 @@ def offer(s: State, won: dict[str, float]) -> Offer:
     return Offer(s, krw, total, how, guess)
 
 
-def message(o: Offer, others: list[Offer], day: str, best: int | None) -> str:
+def message(o: Offer, others: list[Offer], unread: list[str], day: str, best: int | None) -> str:
+    """others는 싼 순서."""
     s = o.state
     p, off = s.pick, store.discount(s.price, s.regular)
     amount = f"{s.price / 100:,.0f} {s.currency}"
@@ -150,21 +151,29 @@ def message(o: Offer, others: list[Offer], day: str, best: int | None) -> str:
     else:
         lines.append(f"{amount}(배송비와 세금 별도)")
     lines.append(f"내 사이즈 재고: {', '.join(s.sizes)}")
-    if others := sorted((x for x in others if x.krw), key=lambda x: x.total):
+    others = [x for x in others if x.krw]
+    if o.krw and others and others[0].total < o.total:
+        lines.insert(1, f"지금 더 싼 곳: {others[0].state.pick['shop']} 약 {others[0].total:,}원 {url(others[0].state.pick)}")
+        others = others[1:]
+    if others:
         lines.append("다른 곳: " + ", ".join(f"{x.state.pick['shop']} 약 {x.total:,}원" for x in others[:3]))
+    if unread:
+        lines.append(f"오늘 못 읽어 비교에서 빠진 곳: {', '.join(unread)}")
     if best and best > off:
         lines.append(f"이 몰에는 {best}% 이상 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
 
 
 def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
-    """최저가가 된 추천 상품을, 파는 가게 중 가장 싼 곳일 때만 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
+    """최저가가 된 추천 상품을 상품마다 한 번 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
     sent, lost = 0, []
     stock: dict[str, list[State]] = {}  # 상품별로 내 사이즈가 있는 가게
+    unread: dict[str, list[str]] = {}
     low: list[tuple[State, int | None]] = []
     read = {h for (h,) in db.execute("SELECT host FROM runs WHERE day=? AND status!='failed'", (day,))}
     for pick in load():
         if pick["host"] not in read:
+            unread.setdefault(pick["pick"], []).append(pick["shop"])
             continue
         s = look(db, pick, seen)
         key = pick["host"], pick["handle"]
@@ -185,21 +194,27 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         if lowest.is_lowest(s.price, s.regular, s.low, usual, before and before[0]):
             low.append((s, best))
     won = rates() if low else {}
-    offers = {n: [offer(s, won) for s in stock[n]] for n in {s.pick["pick"] for s, _ in low}}
-    for s, best in low:
-        same = offers[s.pick["pick"]]
-        mine = next(o for o in same if o.state is s)
-        if mine.total > min(o.total for o in same):  # 다른 가게가 더 싸면 알리지 않는다
-            print(f"더 싼 곳이 있어 알리지 않음: {s.pick['name']}({s.pick['shop']})")
+    for name in dict.fromkeys(s.pick["pick"] for s, _ in low):
+        same = sorted((offer(s, won) for s in stock[name]), key=lambda o: o.total)
+        ready = {s.pick["host"]: best for s, best in low if s.pick["pick"] == name}
+        mine = next(o for o in same if o.state.pick["host"] in ready)
+        # 앞서 알린 가게가 품절된 뒤 더 비싼 가게를 새 최저가처럼 알리지 않는다. 1%는 환율 차이
+        told = db.execute("SELECT total FROM told WHERE pick=?", (name,)).fetchone()
+        if told and mine.total > told[0] * 0.99:
             continue
+        others = [o for o in same if o is not mine]
         try:
-            done = send(message(mine, [o for o in same if o is not mine], day, best))
+            done = send(message(mine, others, unread.get(name, []), day, ready[mine.state.pick["host"]]))
         except OSError as e:
-            print(f"텔레그램 전송 실패({type(e).__name__}): {s.pick['name']}")
+            print(f"텔레그램 전송 실패({type(e).__name__}): {mine.state.pick['name']}")
             continue
         if done:
             with db:
-                db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (s.pick["host"], s.pick["handle"], day, s.price))
+                for s, _ in low:
+                    if s.pick["pick"] == name:
+                        db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (s.pick["host"], s.pick["handle"], day, s.price))
+                if mine.krw:
+                    db.execute("INSERT OR REPLACE INTO told VALUES(?,?,?)", (name, day, mine.total))
             sent += 1
     # 주소나 사이즈 표기가 바뀐 상품은 알릴 수 없으므로, 못 찾았다고 한 번 알린다
     if lost and send("위시리스트에서 못 찾은 상품\n" + "\n".join(f"{p['name']}({p['shop']}) {url(p)}" for p in lost)):
