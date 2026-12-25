@@ -20,8 +20,8 @@ AMOUNT = r"(?:₩|KRW|\\)?\s*(\d{1,3}(?:,\d{3})+|\d{4,8})(?![\d-])"
 LABELS = r"할인판매가|최적할인가|판매가격?|소비자가|정상가|할인가|세일가|SALE"
 LABELED = re.compile(rf"(?:{LABELS})\s*:?\s*{AMOUNT}")
 BARE = re.compile(r"(?:₩|KRW)\s*(\d{1,3}(?:,\d{3})+)|(\d{1,3}(?:,\d{3})+)\s*원")
-NOISE = re.compile(rf"(?:배송비|적립금|쿠폰|(?<!\w)월(?!\w))(?:(?!{LABELS})\D){{0,12}}{AMOUNT}\s*원?")  # 월은 할부금
-SAVED = re.compile(rf"(?:SALE\s*:?\s*)?{AMOUNT}\s*원?\s*(?:할인(?!\s*판매|\s*가(?!능)|율|기간)|OFF\b|↓)")  # "30,000원 할인"
+NOISE = re.compile(rf"(?:배송비|적립금|쿠폰|(?<!\w)월(?![^\W\d]))(?:(?!{LABELS})\D){{0,12}}{AMOUNT}\s*원?")  # 월은 할부금
+SAVED = re.compile(rf"(?:SALE\s*:?\s*)?{AMOUNT}\s*원?\s*(?:할인(?!\s*판매|\s*가(?!능)|율|기간|중|상품)|OFF\b|↓)")  # "30,000원 할인"
 SOLD_OUT = re.compile(r"sold\s?-?out|품절|재고없음|out of stock", re.I)
 ICON = re.compile(r"<img[^>]*(?:ico_product_soldout|alt=[\"'](?:품절|sold\s?-?out)[\"'])", re.I)  # 카페24 품절 아이콘
 UI = re.compile(r"관심상품|^브랜드\s*:|링크이동|장바구니|품절|sold\s?-?out|wish\s?list|add to cart|^new$|^\d+$", re.I)
@@ -111,6 +111,7 @@ def collect(host: str) -> Catalog:
         take_turn()
         shop = Shop(host)
         queue: dict[str, str] = {}  # 분류 번호 -> 목록 화면 이름
+        take_turn()
         for name, a, b in CATEGORY.findall(shop.text("/")):
             if "magazine" not in name:
                 queue.setdefault(a or b, name or "list")
