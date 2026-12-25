@@ -8,6 +8,7 @@ import argparse
 import csv
 import json
 import pathlib
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -22,6 +23,7 @@ USD_KRW = 1338          # 환율을 못 받았을 때 쓰는 값
 @dataclass
 class State:
     pick: dict
+    variant: int
     price: int             # 몰의 통화 단위 x 100
     regular: int | None    # 정가. 몰이 정가를 안 보여 주면 기록된 최고가
     currency: str
@@ -37,7 +39,9 @@ def load(path: pathlib.Path = ROOT / "data/picks.csv") -> list[dict]:
 
 def my_size(size: str, wanted: str) -> bool:
     """'L / Ecru'처럼 색과 함께 적힌 사이즈도 맞춘다. *는 사이즈가 하나뿐인 상품."""
-    parts = {p.strip().lower() for p in [size, *size.split("/")]}
+    parts = [p.strip().lower() for p in [size, *size.split("/")]]
+    numbers = [p for p in parts if p.isdigit()]
+    parts = [p for p in parts if not p.isdigit() or p == numbers[0]]  # "32 / 30"의 30은 허리가 아니라 길이
     return wanted == "*" or any(w.strip().lower() in parts for w in wanted.split("|"))
 
 
@@ -45,24 +49,26 @@ def korean_numbers() -> dict[str, list[int]]:
     """몰별로 상품 화면까지 열어 볼 카페24 상품 번호."""
     out: dict[str, list[int]] = {}
     for p in load():
-        if p["platform"] == "cafe24":
-            out.setdefault(p["host"], []).append(int(p["handle"].rsplit("=", 1)[1]))
+        if p["platform"] == "cafe24" and (m := re.search(r"product_no=(\d+)", p["handle"])):
+            out.setdefault(p["host"], []).append(int(m[1]))
     return out
 
 
-def look(db: sqlite3.Connection, pick: dict) -> State | None:
-    """추천 상품의 지금 상태. 몰에서 내려갔거나 아직 못 읽은 상품은 None."""
+def look(db: sqlite3.Connection, pick: dict, seen: set[int] | None = None) -> State | None:
+    """추천 상품의 지금 상태. seen은 오늘 읽은 사이즈로, 주면 그 밖의 것은 보지 않는다. 볼 것이 없으면 None."""
     rows = db.execute(
         "SELECT v.variant_id, v.size, v.price, v.compare_at, v.available, v.product_id, s.currency "
         "FROM products p JOIN variants v ON v.host=p.host AND v.product_id=p.product_id JOIN shops s ON s.host=p.host "
         "WHERE p.host=? AND p.handle=? AND v.listed=1", (pick["host"], pick["handle"])).fetchall()
-    mine = [r for r in rows if my_size(r[1], pick["sizes"])]
+    mine = [r for r in rows if my_size(r[1], pick["sizes"]) and (seen is None or r[0] in seen)]
     if not mine:
         return None
     best = min([r for r in mine if r[4]] or mine, key=lambda r: r[2])
-    named = [r[1] for r in mine if r[4] and r[1] not in ("", "Default Title")]
+    named = [r[1] for r in mine if r[4] and r[2] == best[2] and r[1] not in ("", "Default Title")]
     since, low, high = lowest.lows(db, pick["host"], best[5])[best[0]]
-    return State(pick, best[2], best[3] or (high if high > best[2] else None), best[6], named or (["단일 사이즈"] if best[4] else []), low, since)
+    regular = best[3] if store.discount(best[2], best[3]) else high
+    sizes = named or (["단일 사이즈"] if best[4] else [])
+    return State(pick, best[0], best[2], regular, best[6], sizes, low, since)
 
 
 def landed(goods: int, pick: dict, usd: float) -> tuple[int, str]:
@@ -80,15 +86,14 @@ def landed(goods: int, pick: dict, usd: float) -> tuple[int, str]:
     return round((goods + ship + duty) * (1 + VAT)), "관세 13%·부가세 10%로 계산" + note
 
 
-def korea_price(pick: dict) -> int | None:
-    """몰이 한국 손님에게 보여 주는 원화 가격(내 사이즈 중 가장 싼 것)."""
+def korea_price(pick: dict, variant: int) -> int | None:
+    """몰이 한국 손님에게 보여 주는 원화 가격."""
     if pick["platform"] != "shopify":
         return None
     try:
         product = Shop(pick["host"]).json(f"/products/{pick['handle']}.json?country=KR", "product")
-        found = [float(v["price"]) for v in product["variants"]
-                 if v.get("price_currency") == "KRW" and my_size(v.get("title") or "", pick["sizes"])]
-        return round(min(found)) if found else None
+        return next((round(float(v["price"])) for v in product["variants"]
+                     if v["id"] == variant and v.get("price_currency") == "KRW"), None)
     except (Blocked, KeyError, TypeError, ValueError):
         return None
 
@@ -106,7 +111,7 @@ def in_won(s: State, won: dict[str, float]) -> tuple[int | None, str]:
     """(원화 상품값, 붙일 설명). 몰이 원화 가격을 보여 주지 않으면 환율로 바꾼다."""
     if s.currency == "KRW":
         return s.price // 100, ""
-    if krw := korea_price(s.pick):
+    if krw := korea_price(s.pick, s.variant):
         return krw, ""
     return (round(s.price / 100 * won[s.currency]), "환율로 계산") if s.currency in won else (None, "")
 
@@ -134,12 +139,11 @@ def message(s: State, day: str, p90: int | None, won: dict[str, float]) -> str:
     return "\n".join([*lines, url(p)])
 
 
-def run(db: sqlite3.Connection, day: str, send) -> int:
+def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
     """최저가가 된 추천 상품을 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
     sent, limits, won = 0, lowest.floors(db), None
-    fresh = {h for (h,) in db.execute("SELECT host FROM runs WHERE day=? AND status!='failed'", (day,))}
     for pick in load():
-        s = look(db, pick) if pick["host"] in fresh else None
+        s = look(db, pick, seen)
         if not s or not s.sizes:
             continue
         p90 = limits.get(pick["host"], (0, None, None))[2]

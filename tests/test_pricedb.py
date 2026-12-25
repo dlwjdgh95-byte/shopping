@@ -125,6 +125,7 @@ def test_collect_reads_past_short_pages(monkeypatch):
             '{"collections":[{"handle":"winter-sale","published_at":"2026-12-16","products_count":5},'
             '{"handle":"coats","published_at":"2026-01-01"}]}',
         "/collections.json?limit=250&page=2": '{"collections":[]}',
+        "/products/h.json?": "",
     })
     cat = fetch.collect(HOST)
     assert cat.complete and sorted(cat.products) == [1, 2]
@@ -134,7 +135,7 @@ def test_collect_reads_past_short_pages(monkeypatch):
 
 
 def test_collect_stops_midway_is_a_failure(monkeypatch):
-    fake_site(monkeypatch, {"/products.json?limit=250&page=1": '{"products":[%s]}' % item(1)})
+    fake_site(monkeypatch, {"/meta.json": "{}", "/products.json?limit=250&page=1": '{"products":[%s]}' % item(1)})
     assert fetch.collect(HOST).error == "HTTP 404"
 
 
@@ -299,7 +300,7 @@ def test_timeout_keeps_what_was_read(monkeypatch):
     monkeypatch.setattr(fetch, "get", lambda url: "")
     monkeypatch.setattr(fetch.Shop, "json", json_)
     cat = fetch.collect(HOST)
-    assert (len(cat.products), cat.currency, cat.complete, cat.error) == (1, "USD", False, None)
+    assert (len(cat.products), cat.currency, cat.complete, cat.error) == (1, None, False, None)
 
 
 def test_woo_short_page_is_not_the_end(monkeypatch):
@@ -330,13 +331,27 @@ def test_shopify_prices_pinned_to_home_market(monkeypatch):
     cat = fetch.collect(HOST)
     assert (cat.currency, cat.error, len(cat.products)) == ("DKK", None, 1)
     del pages["/products/h.json?country=DK"]
-    assert fetch.collect(HOST).currency == "EUR"
+    cat = fetch.collect(HOST)
+    assert (cat.currency, cat.declared) == (None, "EUR")
 
 
-def test_unknown_currency_is_a_failure(monkeypatch):
-    fake_site(monkeypatch, {"/products.json?limit=250&page=1": '{"products":[%s]}' % item(1),
-                            "/products.json?limit=250&page=2": '{"products":[]}'})
-    assert "통화" in fetch.collect(HOST).error
+def test_unverified_currency_keeps_the_stored_one(db):
+    def save(day, currency, declared):
+        cat = catalog({1: (100, None, True)})
+        cat.currency, cat.declared = currency, declared
+        return store.save(db, day, "몰", cat).status, db.execute("SELECT currency FROM shops").fetchone()[0]
+    assert save("2026-01-01", None, None) == ("failed", None)
+    assert save("2026-01-02", "DKK", "EUR") == ("ok", "DKK")
+    assert save("2026-01-03", None, "EUR") == ("ok", "DKK")
+
+
+def test_lasting_currency_change_restarts_the_record(db):
+    store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
+    for day, status in (("2026-01-02", "failed"), ("2026-01-09", "ok")):
+        cat = catalog({1: (150, None, True)})
+        cat.currency = "USD"
+        assert store.save(db, day, "몰", cat).status == status
+    assert events(db, 1) == [("2026-01-09", 150, None, 1, 1)]
 
 
 def test_currency_change_is_not_a_price_change(db):
@@ -375,12 +390,12 @@ def pick(**kw):
 def test_pick_alerts_once_until_cheaper(db, monkeypatch):
     monkeypatch.setattr(picks, "load", lambda: [pick()])
     monkeypatch.setattr(picks, "rates", lambda: {"USD": 1300.0, "GBP": 1700.0})
-    monkeypatch.setattr(picks, "korea_price", lambda p: None)
+    monkeypatch.setattr(picks, "korea_price", lambda p, v: None)
     sent = []
 
     def day(d, price, ok=True, available=True):
         store.save(db, d, "몰", catalog({1: (price, 10000, available)}))
-        return picks.run(db, d, lambda text: sent.append(text) or ok)
+        return picks.run(db, d, lambda text: sent.append(text) or ok, {1})
 
     assert day("2026-01-01", 10000) == 0
     assert day("2026-01-02", 5000, available=False) == 0  # 품절
@@ -389,7 +404,7 @@ def test_pick_alerts_once_until_cheaper(db, monkeypatch):
     assert day("2026-01-05", 10000) == day("2026-01-06", 6000) == 0
     assert day("2026-01-07", 5000) == 1
     assert "50% 할인" in sent[-1] and "85,000원(50 GBP, 환율로 계산), 한국에서 받는 금액 약 95,000원" in sent[-1]
-    assert picks.run(db, "2026-01-08", sent.append) == 0  # 그날 못 읽은 몰은 넘어간다
+    assert picks.look(db, pick(), set()) is None  # 그날 못 읽은 상품은 넘어간다
 
 
 def test_landed_cost():
@@ -402,6 +417,7 @@ def test_landed_cost():
 def test_my_size():
     assert picks.my_size("L / Ecru", "L|Large") and picks.my_size("", "*")
     assert not picks.my_size("XL", "L|Large")
+    assert picks.my_size("30 / 32", "30") and not picks.my_size("32 / 30", "30") and picks.my_size("White / 30", "30")
 
 
 def test_picks_are_in_registry():
@@ -430,12 +446,11 @@ def test_cafe24_wanted_page_wins_over_list(monkeypatch):
     assert (p.title, p.variants[0].price) == ("울 니트", 9000000)
 
 
-def test_export(db, tmp_path, monkeypatch):
-    monkeypatch.setattr(lowest, "WATCHED", (HOST,))
+def test_floors_need_enough_sales(db):
     store.save(db, "2026-01-01", "몰", catalog({i: (100 - i, 100, True) for i in range(1, 21)}))
-    lowest.export(db, tmp_path)
-    assert (tmp_path / "floors.csv").read_text().splitlines()[1] == f"{HOST},20,10,18"
-    assert (tmp_path / "lows.csv").read_text().splitlines()[1] == f"{HOST},h1,L,2026-01-01,0.99"
+    assert lowest.floors(db) == {HOST: (20, 10, 18)}
+    store.save(db, "2026-01-02", "몰", catalog({i: (100 - (i < 5), 100, True) for i in range(1, 21)}))
+    assert lowest.floors(db) == {HOST: (4, None, None)}
 
 
 def test_pick_without_list_price_uses_highest_seen(db):

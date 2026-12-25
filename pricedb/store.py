@@ -1,6 +1,7 @@
 """가격 DB(SQLite). 매일 전체를 저장하지 않고, 가격이나 재고가 바뀐 날만 events에 한 줄 남긴다."""
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import statistics
 from dataclasses import dataclass
@@ -81,8 +82,22 @@ def save(db: sqlite3.Connection, day: str, name: str, cat: Catalog) -> Result:
     counted = db.execute("SELECT 1 FROM runs WHERE host=? AND day=? AND status='ok'", (cat.host, day)).fetchone()
     res = Result("ok", last[0] if last else None, products=len(cat.products), note=cat.note)
     known = db.execute("SELECT currency FROM shops WHERE host=?", (cat.host,)).fetchone()
-    if size and known and known[0] and cat.currency and known[0] != cat.currency:  # 값이 바뀐 것처럼 기록하지 않는다
-        cat.error, cat.currency = f"통화가 {known[0]}에서 {cat.currency}(으)로 바뀜", None
+    known = known and known[0]
+    cat.currency = cat.currency or known or cat.declared
+    moved = size and known and cat.currency != known
+    if not cat.error and cat.products and not cat.currency:
+        cat.error = "가격의 통화를 확인하지 못함"
+    if not cat.error and moved:  # 값이 바뀐 것처럼 기록하지 않고, 일주일 넘게 이어지면 새 통화로 기록을 다시 시작한다
+        waited = (dt.date.fromisoformat(day) - dt.date.fromisoformat(size[1])).days
+        if waited <= SUSPECT_DAYS:
+            cat.error = f"통화가 {known}에서 {cat.currency}(으)로 바뀜"
+        else:
+            with db:
+                db.execute("DELETE FROM events WHERE variant_id IN (SELECT variant_id FROM variants WHERE host=?)", (cat.host,))
+                db.execute("DELETE FROM variants WHERE host=?", (cat.host,))
+                db.execute("DELETE FROM alerts WHERE host=?", (cat.host,))
+    if cat.error:
+        cat.currency = known
     if not cat.error and not cat.products:
         cat.error = "상품이 0개"
     if cat.error:
