@@ -27,6 +27,10 @@ class Blocked(Exception):
     """이 몰은 지금 읽을 수 없다."""
 
 
+class TimedOut(Blocked):
+    """몰 하나에 쓸 시간을 다 썼다."""
+
+
 @dataclass
 class Variant:
     id: int
@@ -144,7 +148,7 @@ class Shop:
         if not allowed(self.rules, path):
             raise Blocked("robots.txt가 막음")
         if time.monotonic() > self.deadline:
-            raise Blocked("시간 초과")
+            raise TimedOut("시간 초과")
         time.sleep(DELAY)
         return get(f"https://{self.host}{path}")
 
@@ -182,16 +186,19 @@ def collect(host: str, feeds: list[str] | None = None) -> Catalog:
     cat = Catalog(host)
     try:
         shop = Shop(host)
+        try:
+            cat.currency = shop.json("/meta.json", "currency")
+        except Blocked:
+            pass
         done = [shop.feed(f, cat.products) for f in feeds or [""]]
     except Blocked as e:
+        if isinstance(e, TimedOut) and cat.products:  # 읽은 만큼은 남긴다
+            cat.note, cat.complete = "시간 초과로 일부만 읽음", False
+            return cat
         cat.error, cat.complete = str(e), False
         return cat
     # 나눠 받은 몰은 모든 상품을 덮었는지 알 수 없어, 사라진 상품을 판정하지 않는다
     cat.complete = all(done) and not feeds
-    try:
-        cat.currency = shop.json("/meta.json", "currency")
-    except Blocked:
-        pass
     try:
         cat.sale_pages = shop.sale_pages()
     except Blocked as e:

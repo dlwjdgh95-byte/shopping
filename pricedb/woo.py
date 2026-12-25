@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 
-from .fetch import Blocked, Catalog, Product, Shop, Variant, local_id
+from .fetch import Blocked, Catalog, Product, Shop, TimedOut, Variant, local_id
 
 SIZE = 100
 MAX_PAGES = 300
@@ -36,6 +36,12 @@ def collect(host: str) -> Catalog:
                 cat.products[item.id] = item
                 cat.currency = p["prices"]["currency_code"]
         cat.complete = False
+    except TimedOut as e:
+        cat.complete = False
+        if cat.products:  # 읽은 만큼은 남긴다
+            cat.note = "시간 초과로 일부만 읽음"
+        else:
+            cat.error = str(e)
     except (Blocked, KeyError, ValueError) as e:
         cat.error, cat.complete = str(e) or type(e).__name__, False
     return cat

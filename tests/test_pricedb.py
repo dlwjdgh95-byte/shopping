@@ -232,6 +232,9 @@ def test_woo_product():
     ("100,000원 70,000원 (30,000원 할인)", (70000, 100000)),
     ("무료배송쿠폰 판매가 50,000원 월 4,200원", (50000, None)),
     ("소비자가 100,000원 할인판매가 70,000원", (70000, 100000)),
+    ("소비자가 100,000원 할인율 20% 할인판매가 80,000원 할인기간", (80000, 100000)),
+    ("100,000원 할인 판매가 80,000원", (80000, None)),
+    ("100,000원 월 약 15,000원", (100000, None)),
 ])
 def test_cafe24_prices(text, expected):
     assert korea.prices(text) == expected
@@ -277,6 +280,19 @@ def test_slow_shop_stops(monkeypatch):
     monkeypatch.setattr(fetch, "get", lambda url: "")
     monkeypatch.setattr(fetch, "SHOP_SECONDS", -1)
     assert fetch.collect(HOST).error == "시간 초과"
+
+
+def test_timeout_keeps_what_was_read(monkeypatch):
+    def json_(self, path, key=None):
+        if key == "currency":
+            return "USD"
+        if path.endswith("page=1"):
+            return [{"id": 1, "title": "옷", "handle": "h", "variants": [{"id": 1, "price": "5"}]}]
+        raise fetch.TimedOut("시간 초과")
+    monkeypatch.setattr(fetch, "get", lambda url: "")
+    monkeypatch.setattr(fetch.Shop, "json", json_)
+    cat = fetch.collect(HOST)
+    assert (len(cat.products), cat.currency, cat.complete, cat.error) == (1, "USD", False, None)
 
 
 def test_woo_short_page_is_not_the_end(monkeypatch):

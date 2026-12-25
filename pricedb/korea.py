@@ -17,8 +17,8 @@ AMOUNT = r"(?:₩|KRW|\\)?\s*(\d{1,3}(?:,\d{3})+|\d{4,8})(?![\d-])"
 LABELS = r"할인판매가|최적할인가|판매가격?|소비자가|정상가|할인가|세일가|SALE"
 LABELED = re.compile(rf"(?:{LABELS})\s*:?\s*{AMOUNT}")
 BARE = re.compile(r"(?:₩|KRW)\s*(\d{1,3}(?:,\d{3})+)|(\d{1,3}(?:,\d{3})+)\s*원")
-NOISE = re.compile(  # 가격이 아닌 금액: 배송비, 월 할부금, "30,000원 할인"
-    rf"(?:(?:배송비|적립금|쿠폰)(?:(?!{LABELS})\D){{0,12}}|(?<!\w)월\s*){AMOUNT}\s*원?|{AMOUNT}\s*원?\s*(?:할인(?!판매|가)|OFF\b|↓)")
+NOISE = re.compile(rf"(?:배송비|적립금|쿠폰|(?<!\w)월)(?:(?!{LABELS})\D){{0,12}}{AMOUNT}\s*원?")  # 월은 할부금
+SAVED = re.compile(rf"{AMOUNT}\s*원?\s*(?:할인(?!\w|\s*(?:판매|가))|OFF\b|↓)")  # "30,000원 할인"
 SOLD_OUT = re.compile(r"sold\s?-?out|품절|재고없음|out of stock", re.I)
 ICON = re.compile(r"<img[^>]*(?:ico_product_soldout|alt=[\"'](?:품절|sold\s?-?out)[\"'])", re.I)  # 카페24 품절 아이콘
 UI = re.compile(r"관심상품|^브랜드\s*:|링크이동|장바구니|품절|sold\s?-?out|wish\s?list|add to cart|^new$|^\d+$", re.I)
@@ -41,7 +41,7 @@ def prices(text: str) -> tuple[int, int | None] | None:
     text = NOISE.sub(" ", text)
     found = [int(a.replace(",", "")) for a in LABELED.findall(text)]
     if not any(found):
-        found = [int((a or b).replace(",", "")) for a, b in BARE.findall(text)]
+        found = [int((a or b).replace(",", "")) for a, b in BARE.findall(SAVED.sub(" ", text))]
     found = [f for f in found if f >= 1000]
     if not found:
         return None
