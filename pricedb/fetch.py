@@ -1,0 +1,183 @@
+"""Shopify 몰의 공개 상품 목록을 예의 있게 받는다.
+
+정직한 User-Agent, robots.txt 확인(와일드카드 포함), 같은 몰에는 요청 사이 1초 쉬기.
+429를 받으면 몰이 알려 준 만큼 쉰다. 봇 확인 화면은 우회하지 않는다.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+
+USER_AGENT = "personal-price-watcher/0.1"
+DELAY = 1.0
+PAGE = 250
+MAX_PAGES = 100  # Shopify는 100쪽(25,000개)까지만 보여 준다
+TRIES = 3
+SALE = re.compile(r"sale|black-?friday|bfcm|cyber|boxing|markdown|outlet|archive", re.I)
+
+
+class Blocked(Exception):
+    """이 몰은 지금 읽을 수 없다."""
+
+
+@dataclass
+class Variant:
+    id: int
+    product_id: int
+    size: str
+    sku: str
+    price: int  # 통화 단위 x 100
+    compare_at: int | None
+    available: bool
+
+
+@dataclass
+class Product:
+    id: int
+    vendor: str
+    title: str
+    handle: str
+    type: str
+    variants: list[Variant]
+
+
+@dataclass
+class Catalog:
+    host: str
+    currency: str | None = None
+    products: dict[int, Product] = field(default_factory=dict)
+    complete: bool = True
+    sale_pages: list[tuple[str, str, int]] = field(default_factory=list)  # handle, published_at, 상품 수
+    error: str | None = None
+    note: str = ""
+
+
+def _wait(error: urllib.error.HTTPError, attempt: int) -> float:
+    try:
+        return min(float(error.headers.get("Retry-After", "")), 120)
+    except (TypeError, ValueError):
+        return 5.0 * 2**attempt
+
+
+def get(url: str, timeout: int = 40) -> str:
+    for attempt in range(TRIES):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500 or attempt == TRIES - 1:
+                raise Blocked(f"HTTP {e.code}") from e
+            time.sleep(_wait(e, attempt))
+        except (OSError, http.client.HTTPException) as e:  # 연결 끊김, 시간 초과
+            if attempt == TRIES - 1:
+                raise Blocked(f"접속 실패({type(e).__name__})") from e
+            time.sleep(5.0 * 2**attempt)
+    raise AssertionError("unreachable")
+
+
+def parse_robots(text: str) -> list[tuple[str, bool]]:
+    """우리에게 적용되는 규칙(User-agent: *)만 (경로, 허용) 목록으로 뽑는다."""
+    rules, applies, in_agents = [], False, False
+    for line in text.splitlines():
+        key, _, value = line.split("#", 1)[0].partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "user-agent":
+            applies = (applies if in_agents else False) or value == "*"
+            in_agents = True
+        elif key in ("allow", "disallow"):
+            in_agents = False
+            if applies and value:
+                rules.append((value, key == "allow"))
+    return rules
+
+
+def allowed(rules: list[tuple[str, bool]], path: str) -> bool:
+    """가장 긴 규칙이 이기고, 길이가 같으면 허용이 이긴다(RFC 9309)."""
+    best = (-1, True)
+    for pattern, allow in rules:
+        end = pattern.endswith("$")
+        body = ".*".join(re.escape(p) for p in pattern.rstrip("$").split("*"))
+        if re.match(body + ("$" if end else ""), path):
+            best = max(best, (len(pattern), allow))
+    return best[1]
+
+
+def cents(value) -> int | None:
+    return round(float(value) * 100) if value not in (None, "") else None
+
+
+def parse_product(p: dict) -> Product:
+    variants = [
+        Variant(v["id"], p["id"], v.get("title") or "", v.get("sku") or "", cents(v["price"]) or 0,
+                cents(v.get("compare_at_price")) or None, bool(v.get("available")))
+        for v in p["variants"]
+    ]
+    return Product(p["id"], p.get("vendor") or "", p["title"], p["handle"], p.get("product_type") or "", variants)
+
+
+class Shop:
+    def __init__(self, host: str):
+        self.host = host
+        try:
+            self.rules = parse_robots(get(f"https://{host}/robots.txt"))
+        except Blocked as e:
+            if str(e) != "HTTP 404":  # 규칙을 못 읽었으면 허용으로 보지 않는다
+                raise
+            self.rules = []
+
+    def json(self, path: str, key: str):
+        if not allowed(self.rules, path):
+            raise Blocked("robots.txt가 막음")
+        time.sleep(DELAY)
+        try:
+            return json.loads(get(f"https://{self.host}{path}"))[key]
+        except (ValueError, KeyError, TypeError) as e:
+            raise Blocked("상품 목록이 아님(봇 확인 화면일 수 있음)") from e
+
+    def feed(self, collection: str, into: dict[int, Product]) -> bool:
+        """목록 하나를 끝까지 받는다. 100쪽에서 잘리면 False."""
+        base = f"/collections/{collection}/products.json" if collection else "/products.json"
+        for page in range(1, MAX_PAGES + 1):
+            batch = self.json(f"{base}?limit={PAGE}&page={page}", "products")
+            if not batch:  # 숨긴 상품 때문에 250개보다 적은 쪽이 중간에 있어, 빈 쪽에서만 멈춘다
+                return True
+            for p in batch:
+                into[p["id"]] = parse_product(p)
+        return False
+
+    def sale_pages(self) -> list[tuple[str, str, int]]:
+        found = []
+        for page in range(1, 31):
+            batch = self.json(f"/collections.json?limit={PAGE}&page={page}", "collections")
+            if not batch:
+                break
+            found += [(c["handle"], c["published_at"], c.get("products_count") or 0)
+                      for c in batch if c.get("published_at") and SALE.search(c["handle"])]
+        return found
+
+
+def collect(host: str, feeds: list[str] | None = None) -> Catalog:
+    cat = Catalog(host)
+    try:
+        shop = Shop(host)
+        done = [shop.feed(f, cat.products) for f in feeds or [""]]
+    except Blocked as e:
+        cat.error, cat.complete = str(e), False
+        return cat
+    # 나눠 받은 몰은 모든 상품을 덮었는지 알 수 없어, 사라진 상품을 판정하지 않는다
+    cat.complete = all(done) and not feeds
+    try:
+        cat.currency = shop.json("/meta.json", "currency")
+    except Blocked:
+        pass
+    try:
+        cat.sale_pages = shop.sale_pages()
+    except Blocked as e:
+        cat.note = f"세일 페이지 못 읽음: {e}"
+    return cat

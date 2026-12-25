@@ -1,0 +1,170 @@
+import io
+import urllib.error
+
+import pytest
+
+from pricedb import __main__ as cli
+from pricedb import fetch, store
+from pricedb.fetch import Catalog, Product, Variant
+
+HOST = "shop.test"
+
+
+def catalog(prices, **kw):
+    """{variant_id: (가격, 정가, 재고)}"""
+    products = {i: Product(i, "브랜드", f"옷{i}", f"h{i}", "니트", [Variant(i, i, "L", "", *v)])
+                for i, v in prices.items()}
+    return Catalog(HOST, "GBP", products, **kw)
+
+
+@pytest.fixture
+def db():
+    return store.connect(":memory:")
+
+
+def events(db, vid):
+    return db.execute("SELECT day, price, compare_at, available, listed FROM events WHERE variant_id=? ORDER BY day",
+                      (vid,)).fetchall()
+
+
+def test_only_changes_are_recorded(db):
+    a = {1: (10000, None, True), 2: (5000, None, True)}
+    assert store.save(db, "2026-01-01", "몰", catalog(a)).changes == 2
+    assert store.save(db, "2026-01-02", "몰", catalog(a)).changes == 0
+    r = store.save(db, "2026-01-03", "몰", catalog({1: (7000, 10000, True), 2: (5000, None, False)}))
+    assert (r.changes, r.in_stock, r.on_sale, r.median_discount) == (2, 1, 1, 30)
+    assert events(db, 1) == [("2026-01-01", 10000, None, 1, 1), ("2026-01-03", 7000, 10000, 1, 1)]
+
+
+def test_same_day_rerun_keeps_one_row(db):
+    store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
+    store.save(db, "2026-01-01", "몰", catalog({1: (90, None, True)}))
+    assert events(db, 1) == [("2026-01-01", 90, None, 1, 1)]
+
+
+def test_gone_after_two_misses_and_back(db):
+    full = {i: (100, None, True) for i in range(1, 11)}
+    less = {i: v for i, v in full.items() if i != 1}
+    store.save(db, "2026-01-01", "몰", catalog(full))
+    assert store.save(db, "2026-01-02", "몰", catalog(less)).changes == 0
+    assert store.save(db, "2026-01-03", "몰", catalog(less)).changes == 1
+    assert store.save(db, "2026-01-04", "몰", catalog(less)).changes == 0
+    store.save(db, "2026-01-05", "몰", catalog(full))
+    assert [(e[0], e[4]) for e in events(db, 1)] == [("2026-01-01", 1), ("2026-01-03", 0), ("2026-01-05", 1)]
+
+
+def test_one_miss_is_forgotten_when_seen_again(db):
+    full = {i: (100, None, True) for i in range(1, 11)}
+    less = {i: v for i, v in full.items() if i != 1}
+    for day, c in enumerate([full, less, full, less], 1):
+        store.save(db, f"2026-01-0{day}", "몰", catalog(c))
+    assert len(events(db, 1)) == 1
+
+
+@pytest.mark.parametrize("bad, status", [
+    (Catalog(HOST, error="HTTP 403", complete=False), "failed"),
+    (Catalog(HOST), "failed"),
+    (catalog({1: (100, None, True)}), "suspect"),
+    (catalog({i: (100, None, True) for i in range(1, 9)}, complete=False), "partial"),
+])
+def test_bad_reads_never_mark_products_gone(db, bad, status):
+    store.save(db, "2026-01-01", "몰", catalog({i: (100, None, True) for i in range(1, 11)}))
+    r = store.save(db, "2026-01-02", "몰", bad)
+    assert (r.status, r.changes) == (status, 0)
+    assert db.execute("SELECT count(*), sum(missed) FROM variants WHERE listed=1").fetchone() == (10, 0)
+
+
+def test_failed_day_does_not_hide_a_shrink(db):
+    store.save(db, "2026-01-01", "몰", catalog({i: (100, None, True) for i in range(1, 11)}))
+    store.save(db, "2026-01-02", "몰", Catalog(HOST, error="HTTP 500"))
+    assert store.save(db, "2026-01-03", "몰", catalog({1: (100, None, True)})).status == "suspect"
+
+
+def test_robots_wildcards_and_longest_match():
+    rules = fetch.parse_robots("""
+User-agent: BadBot
+Disallow: /
+User-agent: *
+Disallow: /collections/*?*&*
+Disallow: /cart
+Allow: /cart/public$
+User-agent: Other
+Disallow: /products.json
+""")
+    assert fetch.allowed(rules, "/products.json?limit=250&page=2")
+    assert not fetch.allowed(rules, "/collections/sale/products.json?limit=250&page=2")
+    assert not fetch.allowed(rules, "/cart/public/x")
+    assert fetch.allowed(rules, "/cart/public")
+    assert not fetch.allowed([("/*.json", False)], "/products.json")
+
+
+def fake_site(monkeypatch, pages):
+    def get(url, timeout=0):
+        path = url.split(HOST, 1)[1]
+        if path not in pages:
+            raise fetch.Blocked("HTTP 404")
+        return pages[path]
+    monkeypatch.setattr(fetch, "get", get)
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+
+
+def item(i):
+    return ('{"id":%d,"title":"t","handle":"h","vendor":null,"product_type":"","variants":[{"id":%d,"title":"L",'
+            '"sku":null,"price":"80.00","compare_at_price":"0.00","available":true}]}' % (i, i))
+
+
+def test_collect_reads_past_short_pages(monkeypatch):
+    fake_site(monkeypatch, {
+        "/products.json?limit=250&page=1": '{"products":[%s]}' % item(1),
+        "/products.json?limit=250&page=2": '{"products":[%s]}' % item(2),
+        "/products.json?limit=250&page=3": '{"products":[]}',
+        "/collections.json?limit=250&page=1":
+            '{"collections":[{"handle":"winter-sale","published_at":"2026-12-16","products_count":5},'
+            '{"handle":"coats","published_at":"2026-01-01"}]}',
+        "/collections.json?limit=250&page=2": '{"collections":[]}',
+    })
+    cat = fetch.collect(HOST)
+    assert cat.complete and sorted(cat.products) == [1, 2]
+    v = cat.products[1].variants[0]
+    assert (v.price, v.compare_at) == (8000, None)
+    assert cat.sale_pages == [("winter-sale", "2026-12-16", 5)]
+
+
+def test_collect_stops_midway_is_a_failure(monkeypatch):
+    fake_site(monkeypatch, {"/products.json?limit=250&page=1": '{"products":[%s]}' % item(1)})
+    assert fetch.collect(HOST).error == "HTTP 404"
+
+
+def test_unreadable_robots_is_not_permission(monkeypatch):
+    def get(url, timeout=0):
+        raise fetch.Blocked("HTTP 503")
+    monkeypatch.setattr(fetch, "get", get)
+    assert fetch.collect(HOST).error == "HTTP 503"
+
+
+def test_429_waits_as_told(monkeypatch):
+    waits, calls = [], []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError("u", 429, "", {"Retry-After": "7"}, None)
+        return io.BytesIO(b"ok")
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fetch.time, "sleep", waits.append)
+    assert fetch.get("https://x") == "ok" and waits == [7.0]
+
+
+def test_only_new_problems_are_reported():
+    R = store.Result
+    assert cli.problems([("가", R("failed", "ok", note="HTTP 403")), ("나", R("failed", "failed", note="HTTP 403")),
+                         ("다", R("failed", None, note="x")), ("라", R("partial", "ok"))]) == ["가: HTTP 403", "다: x"]
+
+
+def test_csv_replaces_same_day(tmp_path):
+    path, r = tmp_path / "d.csv", store.Result("ok", None, products=1)
+    cli.write_csv(path, "2026-01-01", [("가", r)])
+    cli.write_csv(path, "2026-01-02", [("가", r)])
+    cli.write_csv(path, "2026-01-02", [("가", store.Result("ok", None, products=9))])
+    assert [line.split(",")[:4] for line in path.read_text().splitlines()[1:]] == [
+        ["2026-01-01", "가", "ok", "1"], ["2026-01-02", "가", "ok", "9"]]
