@@ -158,7 +158,7 @@ def message(o: Offer, others: list[Offer], unread: list[str], day: str, best: in
     if others:
         lines.append("다른 곳: " + ", ".join(f"{x.state.pick['shop']} 약 {x.total:,}원" for x in others[:3]))
     if unread:
-        lines.append(f"오늘 못 읽어 비교에서 빠진 곳: {', '.join(unread)}")
+        lines.append(f"오늘 값을 확인하지 못해 비교에서 빠진 곳: {', '.join(unread)}")
     if best and best > off:
         lines.append(f"이 몰에는 {best}% 이상 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
@@ -187,6 +187,8 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         if db.execute("SELECT 1 FROM lost WHERE host=? AND handle=? AND told=0 AND since<=date(?, ?)",
                       (*key, day, f"-{LOST_DAYS} days")).fetchone():
             lost.append(pick)
+        if not s:
+            unread.setdefault(pick["pick"], []).append(pick["shop"])
         if not s or not s.sizes:
             continue
         stock.setdefault(pick["pick"], []).append(s)
@@ -203,16 +205,18 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         if told and mine.total > told[0] * 0.99:
             continue
         others = [o for o in same if o is not mine]
+        skipped = unread.get(name, []) + [o.state.pick["shop"] for o in others if not o.krw]
         try:
-            done = send(message(mine, others, unread.get(name, []), day, ready[mine.state.pick["host"]]))
+            done = send(message(mine, others, skipped, day, ready[mine.state.pick["host"]]))
         except OSError as e:
             print(f"텔레그램 전송 실패({type(e).__name__}): {mine.state.pick['name']}")
             continue
         if done:
             with db:
-                for s, _ in low:
-                    if s.pick["pick"] == name:
-                        db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (s.pick["host"], s.pick["handle"], day, s.price))
+                for o in same:
+                    if o is mine or o.krw and o.state.pick["host"] in ready:
+                        p = o.state.pick
+                        db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (p["host"], p["handle"], day, o.state.price))
                 if mine.krw:
                     db.execute("INSERT OR REPLACE INTO told VALUES(?,?,?)", (name, day, mine.total))
             sent += 1
