@@ -27,11 +27,11 @@ def main(argv=None) -> int:
             by_shop[shop_id] = fetch.shopify_products(shop["url"], pages)
         except Exception as e:  # 한 몰의 문제로 나머지 알림까지 멈추지 않는다
             problems.append(f"{name}: 읽기 실패 ({type(e).__name__} {e})")
-            unread.add(shop_id)
+            unread.add(f"{shop_id}:")
             continue
         if len(by_shop[shop_id]) >= pages * fetch.PAGE_SIZE:
             problems.append(f"{name} 상품 수: {pages * fetch.PAGE_SIZE}개까지만 읽음. max_pages를 늘려야 함")
-            unread.add(shop_id)
+            unread.add(f"{shop_id}:")
     seen = set()
     for w in cfg["watches"]:
         name = cfg["shops"][w["shop"]].get("name", w["shop"])
@@ -40,7 +40,8 @@ def main(argv=None) -> int:
                 d = core.evaluate(p, w["shop"], w, cfg)
             except Exception as e:
                 problems.append(f"{name} 상품 형식: 읽지 못한 상품이 있음 ({type(e).__name__} {e})")
-                unread.add(w["shop"])
+                if isinstance(p, dict) and p.get("handle"):
+                    unread.add(core.product_key(cfg, w["shop"], p["handle"]))
                 continue
             if d and d.key not in seen:
                 seen.add(d.key)

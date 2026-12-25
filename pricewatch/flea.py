@@ -23,7 +23,7 @@ NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 LETTER_SIZE = "XXS|XS|S|M|L|XL|XXL|2XL|3XL"
 # "サイズ：M", "【サイズ】US M"은 읽고, "サイズ：Medium"이나 "サイズ 1. 着丈"(치수 목록)은 넘긴다
 SIZE_IN_TEXT = re.compile(
-    rf"サイズ[ \t　]*(?:[】:：]\s*)?((?:(?:US|UK|EU|JP)\s?)?(?:{LETTER_SIZE})|\d{{1,2}}(?:\.5)?(?:\s?cm)?)(?![A-Za-z0-9.])", re.I)
+    rf"サイズ[ \t　]*(?:[】:：]\s*)?((?:(?:US|UK|EU|JP)\s?)?(?:{LETTER_SIZE})|2\d(?:\.5)?\s?cm|[2-5]\d(?:\.5)?|[1-9])(?![A-Za-z0-9.(（])", re.I)
 
 
 @dataclass
@@ -53,8 +53,8 @@ def parse_paypay_search(page: str) -> list[Listing]:
     for it in result.get("items") or []:
         if it.get("itemStatus") != "OPEN":
             continue
-        brand = (it.get("brand") or {}).get("name", "") if isinstance(it.get("brand"), dict) else ""
-        out.append(Listing("paypay", it["id"], it.get("title", ""), brand, int(it["price"]),
+        brand = (it.get("brand") or {}).get("name") or "" if isinstance(it.get("brand"), dict) else ""
+        out.append(Listing("paypay", it["id"], it.get("title") or "", brand, int(it["price"]),
                            f"https://paypayfleamarket.yahoo.co.jp/item/{it['id']}"))
     return out
 
@@ -111,7 +111,7 @@ def parse_rakuma_size(page: str) -> str | None:
     return None
 
 
-TITLE_SIZE = re.compile(rf"(?<![A-Za-z])({LETTER_SIZE})(?![A-Za-z])", re.I)
+TITLE_SIZE = re.compile(rf"(?<![A-Za-z'’/])({LETTER_SIZE})(?![A-Za-z'’/])", re.I)
 
 
 def size_from_title(title: str) -> str | None:
@@ -156,6 +156,7 @@ SEARCH_URL = {
 DETAIL_BASE = {"paypay": "https://paypayfleamarket.yahoo.co.jp", "rakuma": "https://item.fril.jp"}
 MAX_DETAILS = 20  # 한 번 실행에 상세 페이지는 이만큼만 연다
 MAX_DETAIL_FAILS = 3  # 한 마켓에서 상세를 이만큼 못 읽으면 이번 실행에서는 그만 연다
+FAILED = "flea-fail:"  # 오늘 상세를 못 읽은 매물의 key 접두어
 KEEP_DAYS = 14  # 검색 상위에서 잠깐 밀려난 매물을 또 알리지 않도록, 이만큼 안 보여야 기록을 지운다
 
 
@@ -208,11 +209,15 @@ def run(cfg: dict, state: dict, today: str) -> tuple[list[tuple[str, str]], list
             else:
                 if details >= MAX_DETAILS or fails.get(market, 0) >= MAX_DETAIL_FAILS:
                     continue  # 다음 실행에서 본다
+                failed = f"{FAILED}{market}:{l.id}"
+                if state.get(failed, {}).get("seen") == today:
+                    continue  # 오늘 이미 못 읽은 매물이 다른 매물의 차례를 막지 않게 한다
                 details += 1
                 try:
                     l.size = detail_size(l) or size_from_title(l.title)
                 except Exception as e:
                     fails[market] = fails.get(market, 0) + 1
+                    state[failed] = {"seen": today}
                     problems.append(f"{market} 상세 페이지: 읽기 실패 ({type(e).__name__} {e})")
                     continue
                 finally:
@@ -227,5 +232,7 @@ def run(cfg: dict, state: dict, today: str) -> tuple[list[tuple[str, str]], list
     oldest = (dt.date.fromisoformat(today) - dt.timedelta(days=KEEP_DAYS)).isoformat()
     for key in [k for k, v in state.items() if k.startswith("flea:") and v["seen"] < oldest
                 and k.split(":")[1] not in unread]:
+        del state[key]
+    for key in [k for k, v in state.items() if k.startswith(FAILED) and v["seen"] != today]:
         del state[key]
     return items, problems

@@ -75,6 +75,19 @@ class ShopTest(unittest.TestCase):
         self.assertTrue(any("Beat" in m for m in msgs))
         self.assertTrue(any("상품 형식" in m for m in msgs))
 
+    def test_broken_product_does_not_freeze_ended_sales(self):
+        broken = {"handle": "x", "product_type": "Jumpers", "variants": 3}
+        _, state, _ = self.run_once({}, [broken, product()])
+        _, state, _ = self.run_once(state, [broken])  # Beat 세일 끝
+        msgs, _, _ = self.run_once(state, [broken, product()])
+        self.assertTrue(any("Beat" in m for m in msgs))
+
+    def test_empty_catalogue_is_a_failure(self):
+        with mock.patch.object(fetch, "allowed", return_value=True), \
+             mock.patch.object(fetch, "_get", return_value=b'{"products": []}'), \
+             self.assertRaises(fetch.Blocked):
+            fetch.shopify_products("https://shop.example")
+
     def test_full_last_page_is_reported(self):
         msgs, _, _ = self.run_once({}, [product(f"P{i}", 99) for i in range(750)])
         self.assertTrue(any("max_pages" in m for m in msgs))
@@ -110,6 +123,16 @@ class FleaRunTest(unittest.TestCase):
         self.assertEqual(self.detail.call_count, flea.MAX_DETAIL_FAILS)
         self.assertTrue(problems)
 
+    def test_unreadable_listings_do_not_block_others(self):
+        state, bad = {}, [self.item(i) for i in range(3)]
+        self.run_once(state, bad, size=KeyError("x"))
+        self.assertEqual(len(self.run_once(state, bad + [self.item(9)])[0]), 1)
+        self.assertEqual(len(self.run_once(state, bad, today=DAY2)[0]), 3)  # 다음 날 다시 읽는다
+
+    def test_title_size(self):
+        self.assertEqual([flea.size_from_title(t) for t in ("YMC MEN'S ニット", "YMC S/S シャツ", "YMC ニット L")],
+                         [None, None, "L"])
+
     def test_short_absence_and_price_bounce_are_quiet(self):
         state = {}
         self.assertEqual(len(self.run_once(state, [self.item()])[0]), 1)
@@ -138,7 +161,8 @@ class FleaRunTest(unittest.TestCase):
             m = flea.SIZE_IN_TEXT.search(desc)
             return m and m.group(1)
         self.assertEqual([size("サイズ：M"), size("【サイズ】\nL 着丈"), size("サイズ 26.5cm")], ["M", "L", "26.5cm"])
-        self.assertEqual([size("サイズ：Medium"), size("サイズ\n1. 着丈 70"), size("サイズ：着丈70")], [None] * 3)
+        self.assertEqual([size("サイズ：Medium"), size("サイズ\n1. 着丈 70"), size("サイズ：着丈70"),
+                          size("サイズ：38(M)"), size("サイズ 70cm 着丈")], [None] * 5)
 
 
 class TelegramTest(unittest.TestCase):

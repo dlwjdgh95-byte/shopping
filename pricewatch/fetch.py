@@ -68,6 +68,8 @@ def shopify_products(base: str, max_pages: int = 3) -> list[dict]:
                 raise ValueError("상품 목록이 아님")
         except (ValueError, KeyError, TypeError) as e:
             raise Blocked("JSON이 아님(봇 확인 화면일 수 있음)") from e
+        if not products and not batch:
+            raise Blocked("상품 목록이 비어 있음")
         products.extend(batch)
         if len(batch) < PAGE_SIZE:
             break

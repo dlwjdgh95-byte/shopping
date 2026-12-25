@@ -91,6 +91,14 @@ def my_sizes(cfg: dict, shop_id: str, category: str) -> set[str]:
     return {norm(s) for s in sizes}
 
 
+def product_url(cfg: dict, shop_id: str, handle: str) -> str:
+    return f"{cfg['shops'][shop_id]['url'].rstrip('/')}/products/{handle}"
+
+
+def product_key(cfg: dict, shop_id: str, handle: str) -> str:
+    return f"{shop_id}:{product_url(cfg, shop_id, handle)}"
+
+
 def evaluate(product: dict, shop_id: str, watch: dict, cfg: dict) -> Deal | None:
     """조건에 맞으면 Deal, 아니면 None. 내 사이즈 재고가 없으면 할인이어도 None."""
     if not matches_watch(product, watch):
@@ -124,7 +132,7 @@ def evaluate(product: dict, shop_id: str, watch: dict, cfg: dict) -> Deal | None
         shop_name=shop.get("name", shop_id),
         title=product.get("title", ""),
         vendor=product.get("vendor", ""),
-        url=f"{shop['url'].rstrip('/')}/products/{product['handle']}",
+        url=product_url(cfg, shop_id, product["handle"]),
         currency=shop.get("currency", ""),
         price=float(best["price"]),
         compare_at=float(compare) if compare else None,
@@ -155,7 +163,7 @@ def new_deals(deals: list[Deal], state: dict, today: str, unread=()) -> list[Dea
 
     state에는 지금까지 알린 가장 낮은 값을 둔다. 올랐다가 제자리로 내려온 것은 다시 알리지 않는다.
     조건에서 빠진 상품(품절·세일 종료)은 state에서 지워서, 나중에 다시 세일하면 또 알린다.
-    이번에 다 읽지 못한 몰(unread)의 기록은 그대로 둔다. 지우면 복구된 뒤 같은 딜을 또 알리게 된다.
+    이번에 읽지 못한 몰이나 상품(unread: state 키의 앞부분)의 기록은 그대로 둔다. 지우면 복구된 뒤 같은 딜을 또 알리게 된다.
     """
     fresh = []
     current = {d.key for d in deals}
@@ -165,7 +173,7 @@ def new_deals(deals: list[Deal], state: dict, today: str, unread=()) -> list[Dea
             fresh.append(d)
         state[d.key] = {"price": min(d.price, prev["price"]) if prev else d.price,
                         "since": (prev or {}).get("since", today)}
-    keep = ("flea:", PROBLEM, *(f"{shop}:" for shop in unread))
+    keep = ("flea:", "flea-fail:", PROBLEM, *unread)
     for key in [k for k in state if k not in current and not k.startswith(keep)]:
         del state[key]
     return fresh
