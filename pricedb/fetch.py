@@ -182,9 +182,12 @@ class Shop:
             raise
         except Blocked:
             meta = {}
-        meta = {"country": country, **(meta if isinstance(meta, dict) else {})}
-        if re.fullmatch(r"[A-Z]{2}", str(meta.get("country"))):
-            self.market = f"&country={meta['country']}"
+        meta = meta if isinstance(meta, dict) else {}
+        country = meta.get("country") or country
+        if re.fullmatch(r"[A-Z]{2}", str(country)):
+            self.market = f"&country={country}"
+        elif not meta:
+            raise Blocked("몰의 나라를 확인하지 못함")
         return meta.get("currency")
 
     def price_currency(self, products: list[Product]) -> str | None:

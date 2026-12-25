@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS sale_pages(
   PRIMARY KEY(host, handle, published_at)) WITHOUT ROWID;
 -- 최저가 알림을 보낸 추천 상품
 CREATE TABLE IF NOT EXISTS alerts(host TEXT, handle TEXT, day TEXT, price INTEGER, PRIMARY KEY(host, handle));
+-- 몰은 읽혔는데 못 찾은 추천 상품. told=1은 알림을 보냄
+CREATE TABLE IF NOT EXISTS lost(host TEXT, handle TEXT, since TEXT, told INTEGER DEFAULT 0, PRIMARY KEY(host, handle));
 """
 MISSES = 2      # 이만큼 연달아 안 보이면 내려간 것으로 본다(쪽을 넘기는 사이 한 번 빠질 수 있음)
 SHRINK = 0.7    # 상품 수가 직전의 70% 아래로 줄면 잘못 읽은 것으로 의심한다

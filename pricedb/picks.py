@@ -17,6 +17,7 @@ from .fetch import Blocked, Shop, get
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DUTY, VAT = 0.13, 0.10  # 옷과 머플러의 관세율, 부가세율
+LOST_DAYS = 2           # 이만큼 이어서 못 찾으면 알린다
 USD_KRW = 1338          # 환율을 못 받았을 때 쓰는 값
 
 
@@ -149,7 +150,14 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         s = look(db, pick, seen)
         key = pick["host"], pick["handle"]
         before = db.execute("SELECT price FROM alerts WHERE host=? AND handle=?", key).fetchone()
-        if not s and not before:
+        with db:
+            if s:
+                db.execute("DELETE FROM lost WHERE host=? AND handle=?", key)
+            else:
+                db.execute("INSERT OR IGNORE INTO lost VALUES(?,?,?,0)", (*key, day))
+        # 상품 화면 하나를 못 읽은 날일 수 있어, 며칠 이어질 때만 알린다
+        if db.execute("SELECT 1 FROM lost WHERE host=? AND handle=? AND told=0 AND since<=date(?, ?)",
+                      (*key, day, f"-{LOST_DAYS} days")).fetchone():
             lost.append(pick)
         if not s or not s.sizes:
             continue
@@ -169,7 +177,7 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
     # 주소나 사이즈 표기가 바뀐 상품은 알릴 수 없으므로, 못 찾았다고 한 번 알린다
     if lost and send("위시리스트에서 못 찾은 상품\n" + "\n".join(f"{p['name']}({p['shop']}) {url(p)}" for p in lost)):
         with db:
-            db.executemany("INSERT INTO alerts VALUES(?,?,?,NULL)", [(p["host"], p["handle"], day) for p in lost])
+            db.executemany("UPDATE lost SET told=1 WHERE host=? AND handle=?", [(p["host"], p["handle"]) for p in lost])
     print(f"추천 상품 최저가 알림 {sent}건, 못 찾은 상품 {len(lost)}개")
     return sent
 

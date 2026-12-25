@@ -455,17 +455,19 @@ def test_deep_discount_counts_only_what_was_read(db):
 
 def test_lost_pick_is_reported_once(db, monkeypatch):
     monkeypatch.setattr(picks, "load", lambda: [pick(handle="gone")])
-    store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
-    sent = []
-    for _ in range(2):
-        picks.run(db, "2026-01-01", lambda text: sent.append(text) or True, {1})
-    assert len(sent) == 1 and "gone" in sent[0]
+    sent, counts = [], []
+    for day in range(1, 6):
+        store.save(db, f"2026-01-0{day}", "몰", catalog({1: (100, None, True)}))
+        picks.run(db, f"2026-01-0{day}", lambda text: sent.append(text) or True, {1})
+        counts.append(len(sent))
+    assert counts == [0, 0, 1, 1, 1] and "gone" in sent[0]
 
 
 def test_home_market_from_registry_when_shop_does_not_say(monkeypatch):
     fake_site(monkeypatch, {"/products.json?limit=250&page=1&country=GB": '{"products":[%s]}' % item(1),
                             "/products.json?limit=250&page=2&country=GB": '{"products":[]}'})
     assert len(fetch.collect(HOST, country="GB").products) == 1
+    assert "나라" in fetch.collect(HOST).error
 
 
 def test_pick_without_list_price_uses_highest_seen(db):
