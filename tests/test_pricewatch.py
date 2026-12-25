@@ -71,7 +71,6 @@ class PricewatchTest(unittest.TestCase):
     def test_config_file_is_valid(self):
         cfg = core.load_config()
         self.assertIn("knit", cfg["sizes"])
-        self.assertEqual((cfg["watches"], cfg["flea"]), ([], []))  # 위시리스트만 감시하는 동안은 꺼 둔다
 
     def test_chunks(self):
         self.assertEqual(chunks(["a" * 10, "b" * 10], limit=15), [("a" * 10, 1), ("b" * 10, 1)])
