@@ -306,3 +306,13 @@ def test_woo_short_page_is_not_the_end(monkeypatch):
     monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
     cat = woo.collect(HOST)
     assert len(cat.products) == 2 and cat.complete
+
+
+def test_cafe24_requests_are_spaced_across_shops(monkeypatch):
+    waits = []
+    monkeypatch.setattr(korea.time, "sleep", waits.append)
+    monkeypatch.setattr(korea.time, "monotonic", lambda: 1e9)
+    monkeypatch.setattr(korea, "_next", 0.0)
+    for _ in range(3):
+        korea.take_turn()
+    assert waits == [0, korea.PACE, 2 * korea.PACE]

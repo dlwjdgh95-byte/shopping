@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import html
 import re
+import threading
+import time
 import urllib.parse
 
 from .fetch import Blocked, Catalog, Product, Shop, Variant, local_id
 
 MAX_REQUESTS = 600  # 몰 하나에 하루 최대 요청 수. 넘으면 partial로 남는다
 STALE_PAGES = 3
+PACE = 0.25  # 카페24 몰은 서버를 함께 써서, 모든 몰을 합쳐 1초에 4번까지만 요청한다(더 빠르면 403으로 막음)
 AMOUNT = r"(?:₩|KRW|\\)?\s*(\d{1,3}(?:,\d{3})+|\d{4,8})(?![\d-])"
 LABELS = r"할인판매가|최적할인가|판매가격?|소비자가|정상가|할인가|세일가|SALE"
 LABELED = re.compile(rf"(?:{LABELS})\s*:?\s*{AMOUNT}")
@@ -30,6 +33,19 @@ BRAND_ROW = re.compile(r"(?s)>\s*브랜드\s*(?::\s*)?(<.*?)</li>")
 LABEL = re.compile(r"^\s*(?:상품명)?\s*:?\s*")
 HIDDEN = re.compile(r"(?s)<(\w+)[^>]*\bdisplaynone\b[^>]*>[^<]*</\1>")  # 화면에 안 보이는 품절 글자
 LINK = re.compile(r"href=[\"'][^\"']*/product/([^/\"'?]+)/(\d+)/")
+
+
+_lock = threading.Lock()
+_next = 0.0
+
+
+def take_turn() -> None:
+    global _next
+    with _lock:
+        now = time.monotonic()
+        turn = max(now, _next)
+        _next = turn + PACE
+    time.sleep(turn - now)
 
 
 def plain(raw: str) -> str:
@@ -92,6 +108,7 @@ def collect(host: str) -> Catalog:
     cat = Catalog(host, "KRW", complete=False)  # 분류에 안 걸린 상품이 있을 수 있어 전부라고 보지 않는다
     worded: set[int] = set()
     try:
+        take_turn()
         shop = Shop(host)
         queue: dict[str, str] = {}  # 분류 번호 -> 목록 화면 이름
         for name, a, b in CATEGORY.findall(shop.text("/")):
@@ -107,6 +124,7 @@ def collect(host: str) -> Catalog:
                     cat.note = f"하루 요청 한도 {MAX_REQUESTS}회까지만 읽음"
                     break
                 requests += 1
+                take_turn()
                 try:
                     items = parse_list(host, shop.text(f"/product/{name}.html?cate_no={no}&page={page}"), worded)
                 except Blocked as e:
