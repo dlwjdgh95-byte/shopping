@@ -454,14 +454,12 @@ def test_discount_depth_counts_only_what_was_read(db):
     assert lowest.depth(db, HOST, {1, 2}) == (None, None)
 
 
-def test_lost_pick_is_reported_once(db, monkeypatch):
+def test_lost_pick_goes_to_the_log_only(db, monkeypatch, capsys):
     monkeypatch.setattr(picks, "load", lambda: [pick(handle="gone")])
-    sent, counts = [], []
-    for day in range(1, 6):
-        store.save(db, f"2026-01-0{day}", "몰", catalog({1: (100, None, True)}))
-        picks.run(db, f"2026-01-0{day}", lambda text: sent.append(text) or True, {1})
-        counts.append(len(sent))
-    assert counts == [0, 0, 1, 1, 1] and "gone" in sent[0]
+    store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
+    sent = []
+    picks.run(db, "2026-01-01", lambda text: sent.append(text) or True, {1})
+    assert not sent and "못 찾은 상품 1개" in capsys.readouterr().out
 
 
 def test_home_market_from_registry_when_shop_does_not_say(monkeypatch):
@@ -492,7 +490,7 @@ def test_one_alert_per_product_points_to_the_cheapest(db, monkeypatch):
         return picks.run(db, d, lambda text: sent.append(text) or True, {1, 2})
 
     assert day("2026-01-01", (5000, 10000, True), (8000, None, True)) == 1
-    assert "다른 곳: 다른 몰 약 146,000원" in sent[0] and "비교에서 빠진 곳: 닫힌 몰" in sent[0]
+    assert "다른 곳: 다른 몰 약 146,000원" in sent[0] and "닫힌 몰" not in sent[0]
     # 알린 가게가 품절되고 더 비싼 가게가 최저가가 되어도 알리지 않는다
     assert day("2026-01-02", (5000, 10000, False), (5500, 11000, True)) == 0
     # 할인 조건에는 안 들지만 더 싼 가게가 있으면 맨 위에 적는다

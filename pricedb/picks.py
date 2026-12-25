@@ -18,7 +18,6 @@ from .fetch import Blocked, Shop, get
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DUTY, VAT = 0.13, 0.10  # 옷과 머플러의 관세율, 부가세율
 SHIP_GUESS = 50000      # 배송비를 모르는 해외 몰에 쓰는 값. 확인한 곳은 3만 6천~7만 4천 원
-LOST_DAYS = 2           # 이만큼 이어서 못 찾으면 알린다
 USD_KRW = 1338          # 환율을 못 받았을 때 쓰는 값
 
 
@@ -139,7 +138,7 @@ def offer(s: State, won: dict[str, float]) -> Offer:
     return Offer(s, krw, total, how, guess)
 
 
-def message(o: Offer, others: list[Offer], unread: list[str], day: str, best: int | None) -> str:
+def message(o: Offer, others: list[Offer], day: str, best: int | None) -> str:
     """others는 싼 순서."""
     s = o.state
     p, off = s.pick, store.discount(s.price, s.regular)
@@ -157,8 +156,6 @@ def message(o: Offer, others: list[Offer], unread: list[str], day: str, best: in
         others = others[1:]
     if others:
         lines.append("다른 곳: " + ", ".join(f"{x.state.pick['shop']} 약 {x.total:,}원" for x in others[:3]))
-    if unread:
-        lines.append(f"오늘 값을 확인하지 못해 비교에서 빠진 곳: {', '.join(unread)}")
     if best and best > off:
         lines.append(f"이 몰에는 {best}% 이상 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
@@ -168,27 +165,16 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
     """최저가가 된 추천 상품을 상품마다 한 번 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
     sent, lost = 0, []
     stock: dict[str, list[State]] = {}  # 상품별로 내 사이즈가 있는 가게
-    unread: dict[str, list[str]] = {}
     low: list[tuple[State, int | None]] = []
     read = {h for (h,) in db.execute("SELECT host FROM runs WHERE day=? AND status!='failed'", (day,))}
     for pick in load():
         if pick["host"] not in read:
-            unread.setdefault(pick["pick"], []).append(pick["shop"])
             continue
         s = look(db, pick, seen)
         key = pick["host"], pick["handle"]
         before = db.execute("SELECT price FROM alerts WHERE host=? AND handle=?", key).fetchone()
-        with db:
-            if s:
-                db.execute("DELETE FROM lost WHERE host=? AND handle=?", key)
-            else:
-                db.execute("INSERT OR IGNORE INTO lost VALUES(?,?,?,0)", (*key, day))
-        # 상품 화면 하나를 못 읽은 날일 수 있어, 며칠 이어질 때만 알린다
-        if db.execute("SELECT 1 FROM lost WHERE host=? AND handle=? AND told=0 AND since<=date(?, ?)",
-                      (*key, day, f"-{LOST_DAYS} days")).fetchone():
-            lost.append(pick)
         if not s:
-            unread.setdefault(pick["pick"], []).append(pick["shop"])
+            lost.append(f"{pick['name']}({pick['shop']})")
         if not s or not s.sizes:
             continue
         stock.setdefault(pick["pick"], []).append(s)
@@ -205,9 +191,8 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         if told and mine.total > told[0] * 0.99:
             continue
         others = [o for o in same if o is not mine]
-        skipped = unread.get(name, []) + [o.state.pick["shop"] for o in others if not o.krw]
         try:
-            done = send(message(mine, others, skipped, day, ready[mine.state.pick["host"]]))
+            done = send(message(mine, others, day, ready[mine.state.pick["host"]]))
         except OSError as e:
             print(f"텔레그램 전송 실패({type(e).__name__}): {mine.state.pick['name']}")
             continue
@@ -220,11 +205,7 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
                 if mine.krw:
                     db.execute("INSERT OR REPLACE INTO told VALUES(?,?,?)", (name, day, mine.total))
             sent += 1
-    # 주소나 사이즈 표기가 바뀐 상품은 알릴 수 없으므로, 못 찾았다고 한 번 알린다
-    if lost and send("위시리스트에서 못 찾은 상품\n" + "\n".join(f"{p['name']}({p['shop']}) {url(p)}" for p in lost)):
-        with db:
-            db.executemany("UPDATE lost SET told=1 WHERE host=? AND handle=?", [(p["host"], p["handle"]) for p in lost])
-    print(f"추천 상품 최저가 알림 {sent}건, 못 찾은 상품 {len(lost)}개")
+    print(f"추천 상품 최저가 알림 {sent}건, 못 찾은 상품 {len(lost)}개", *lost)
     return sent
 
 
