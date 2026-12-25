@@ -16,8 +16,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install pyyaml
-      - run: python3 -m unittest discover tests
+      - run: pip install pyyaml pytest
+      - run: python3 -m pytest -q tests
       - name: 실제 사이트 읽기(알림·기록 없음)
         run: |
           python3 -m pricewatch --dry-run > out.txt 2> err.txt

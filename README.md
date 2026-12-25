@@ -4,6 +4,7 @@
 
 - 해외직구·일본 중고 가격 감시: [docs/pricewatch.md](docs/pricewatch.md)
 - 무엇을 볼지, 사이즈, 기준 가격: [data/watch.yaml](data/watch.yaml)
-- 테스트: `pip install pyyaml && python3 -m unittest discover tests`
+- 국내외 편집샵 약 580곳의 날마다 가격 기록: [docs/pricedb.md](docs/pricedb.md)
+- 테스트: `pip install pyyaml pytest && python3 -m pytest tests`
 
-closet 레포의 PR #7(커밋 5c3ade1)에서 옮겨 왔습니다.
+가격 감시는 closet 레포의 PR #7(커밋 5c3ade1)에서 옮겨 왔습니다.
