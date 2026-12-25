@@ -1,4 +1,4 @@
-"""python3 -m pricedb [--db 파일] [--csv 파일] [--only 몰 ...]"""
+"""python3 -m pricedb [--db 파일] [--csv 파일] [--all | --only 몰 ...]"""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import fetch, korea, store, woo
+from . import fetch, korea, picks, store, woo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -27,13 +27,13 @@ def load_shops(path: pathlib.Path = ROOT / "data/shops.csv") -> list[dict]:
         return [r for r in csv.DictReader(f) if r["collect"] == "yes"]
 
 
-def collect(shop: dict) -> fetch.Catalog:
+def collect(shop: dict, wanted: list[int] = ()) -> fetch.Catalog:
     if shop["platform"] == "cafe24":
-        return korea.collect(shop["host"])
+        return korea.collect(shop["host"], wanted)
     if shop["platform"] == "woo":
         return woo.collect(shop["host"])
     # feeds의 *는 몰 전체 목록
-    return fetch.collect(shop["host"], ["" if f == "*" else f for f in shop["feeds"].split()])
+    return fetch.collect(shop["host"], ["" if f == "*" else f for f in shop["feeds"].split()], shop.get("country", ""))
 
 
 def telegram(text: str) -> bool:
@@ -71,16 +71,20 @@ def main() -> int:
     ap.add_argument("--db", default="pricedb.sqlite")
     ap.add_argument("--csv", type=pathlib.Path)
     ap.add_argument("--only", nargs="*", help="이 몰만(host)")
+    ap.add_argument("--all", action="store_true", help="명부의 모든 몰. 없으면 위시리스트를 파는 몰만")
     args = ap.parse_args()
 
-    shops = load_shops()
+    shops, picked = load_shops(), {p["host"] for p in picks.load()}
     if args.only:
         shops = [s for s in shops if s["host"] in args.only]
+    elif not args.all:
+        shops = [s for s in shops if s["host"] in picked]
     day = dt.datetime.now(KST).date().isoformat()
     db = store.connect(args.db)
-    results = []
+    wanted = picks.korean_numbers()
+    results, seen = [], set()
     with ThreadPoolExecutor(THREADS) as pool:
-        jobs = {pool.submit(collect, s): s for s in shops}
+        jobs = {pool.submit(collect, s, wanted.get(s["host"], [])): s for s in shops}
         for job in as_completed(jobs):
             shop = jobs.pop(job)  # 받은 목록을 바로 비워 메모리를 아낀다
             try:
@@ -89,12 +93,20 @@ def main() -> int:
                 cat = fetch.Catalog(shop["host"], complete=False, error=f"{type(e).__name__}: {e}"[:200])
             res = store.save(db, day, shop["name"], cat)
             results.append((shop["name"], res))
+            if shop["host"] in picked and res.status != "failed":
+                seen.update(v.id for p in cat.products.values() for v in p.variants)
             print(f"{shop['name']}: {res.status}, 상품 {res.products:,}, 할인 {res.on_sale:,}, "
                   f"변화 {res.changes:,} {res.note}", flush=True)
-    db.close()
     if args.csv:
         write_csv(args.csv, day, results)
     ok = sum(r.status != "failed" for _, r in results)
+    healthy = ok * 2 >= len(results)  # 절반 넘게 실패하면 실행 환경 문제로 보고 저장도 알림도 하지 않는다
+    if healthy and not args.only:
+        try:
+            picks.run(db, day, telegram, seen)
+        except Exception as e:  # 알림 문제로 하루치 기록을 버리지 않는다
+            print(f"추천 상품 확인 실패: {type(e).__name__}: {e}")
+    db.close()
     print(f"{day}: {ok}/{len(results)}곳, 상품 {sum(r.products for _, r in results):,}개")
     if new := problems(results):
         text = "가격 DB: 읽지 못했거나 이상한 몰\n" + "\n".join(new)
@@ -102,7 +114,7 @@ def main() -> int:
             print(text if telegram(text) else f"(텔레그램 설정 없음)\n{text}")
         except OSError as e:  # 알림 실패로 하루치 기록을 버리지 않는다
             print(f"텔레그램 전송 실패({type(e).__name__})\n{text}")
-    return 0 if ok * 2 >= len(results) else 1  # 절반 넘게 실패하면 실행 환경 문제로 보고 저장하지 않는다
+    return 0 if healthy else 1
 
 
 if __name__ == "__main__":

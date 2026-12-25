@@ -1,11 +1,12 @@
 """카페24로 만든 국내 편집샵. 공개 분류 목록을 넘기며 상품과 가격을 읽는다.
 
-목록 화면에는 사이즈별 재고가 없어 상품마다 한 줄만 남긴다.
+목록 화면에는 사이즈별 재고가 없어 상품마다 한 줄만 남긴다. 추천 상품만 상품 화면을 열어 사이즈별로 남긴다.
 쿠폰과 회원 등급 할인은 화면에 보이지 않아, 기록하는 값은 쿠폰 적용 전 가격이다.
 """
 from __future__ import annotations
 
 import html
+import json
 import re
 import threading
 import time
@@ -104,12 +105,57 @@ def parse_list(host: str, page: str, worded: set[int]) -> dict[int, Product]:
     return out
 
 
-def collect(host: str) -> Catalog:
+def stock(page: str) -> dict[str, bool]:
+    """상품 화면에 들어 있는 사이즈별 판매 여부."""
+    m = re.search(r"option_stock_data\s*=\s*'(.*?)';", page)
+    if not m:
+        return {}
+    options = json.loads(re.sub(r"\\(.)", r"\1", m[1]))  # 따옴표 안에 한 번 더 감싼 JSON
+    # 색과 사이즈를 함께 고르는 상품은 "색 / 사이즈"로 적는다
+    return {plain(" / ".join(o.get("option_value_orginal") or [str(o["option_value"])])): o.get("is_selling") == "T" and o.get("is_display") != "F"
+            and o.get("is_auto_soldout") != "T" for o in options.values()}
+
+
+def parse_product(host: str, no: int, page: str) -> Product | None:
+    """상품 화면. 첫 줄은 목록에서 읽은 것과 같은 상품 전체이고, 그 뒤가 사이즈별이다."""
+    found = dict(re.findall(r'product:(price|sale_price):amount"\s+content="(\d+)', page))
+    price = min(map(int, found.values()), default=0)
+    if not price:
+        return None
+    custom = re.search(r'(?s)id="span_product_price_custom"[^>]*>(.*?)</span>', page)
+    regular = max([*map(int, found.values()), *(prices(plain(custom[1])) or ())[:1]] if custom else map(int, found.values()))
+    regular = regular * 100 if regular > price else None
+    title = re.search(r'og:title"\s+content="([^"]*)', page)
+    pid, sizes = local_id(host, no), stock(page)
+    variants = [Variant(pid, pid, "", "", price * 100, regular, any(sizes.values()) if sizes
+                        else bool(re.search(r"is_soldout_icon\s*=\s*'F'", page)))]
+    variants += [Variant(local_id(host, f"{no}/{size}"), pid, size, "", price * 100, regular, ok)
+                 for size, ok in sizes.items()]
+    return Product(pid, "", plain(title[1]) if title else str(no), f"/product/detail.html?product_no={no}", "", variants)
+
+
+def read_wanted(shop: Shop, wanted: list[int], cat: Catalog) -> dict[int, Product]:
+    out = {}
+    for no in wanted:
+        take_turn()
+        try:
+            product = parse_product(shop.host, no, shop.text(f"/product/detail.html?product_no={no}"))
+        except (Blocked, ValueError, KeyError, AttributeError) as e:
+            product, cat.note = None, f"추천 상품 {no}을 못 읽음: {e}"
+        if product:
+            out[product.id] = product
+    return out
+
+
+def collect(host: str, wanted: list[int] = ()) -> Catalog:
+    """wanted는 상품 화면까지 열어 볼 상품 번호."""
+    detail: dict[int, Product] = {}
     cat = Catalog(host, "KRW", complete=False)  # 분류에 안 걸린 상품이 있을 수 있어 전부라고 보지 않는다
     worded: set[int] = set()
     try:
         take_turn()
         shop = Shop(host)
+        detail = read_wanted(shop, wanted, cat)
         queue: dict[str, str] = {}  # 분류 번호 -> 목록 화면 이름
         take_turn()
         for name, a, b in CATEGORY.findall(shop.text("/")):
@@ -150,4 +196,9 @@ def collect(host: str) -> Catalog:
             cat.products[pid].variants[0].available = False
     elif all(p.variants[0].available for p in cat.products.values()):
         cat.note = (cat.note + " 품절 표시를 구분하지 못함").strip()
+    if not cat.error:
+        for pid, product in detail.items():
+            if listed := cat.products.get(pid):
+                product.vendor, product.title = listed.vendor, listed.title
+            cat.products[pid] = product
     return cat
