@@ -1,5 +1,6 @@
 # 매일 전 상품을 받을 해외 몰. 공개 상품 목록(/products.json)이 열려 있는 곳만 넣는다.
 # feeds: 상품이 25,000개를 넘어 한 번에 다 안 보이는 몰은 나눠 받을 컬렉션을 적는다.
+# skip: terms 는 이용약관이 자동 수집(scrape, robot 등)을 금지해 받지 않는 몰(2026-12-25 확인).
 shops:
   - host: akindofguise.com
     name: "A Kind of Guise"
@@ -7,10 +8,12 @@ shops:
     name: "Another Aspect"
   - host: bdgastore.com
     name: "Bodega"
+    skip: terms
   - host: burgundschild.com
     name: "Burg & Schild"
   - host: cabourn.com
     name: "Nigel Cabourn"
+    skip: terms
   - host: couvertureandthegarbstore.com
     name: "Couverture & The Garbstore"
   - host: goodhoodstore.com
@@ -21,19 +24,23 @@ shops:
     name: "Kestin"
   - host: kith.com
     name: "Kith"
+    skip: terms
     feeds: ['', mens-apparel, womens-apparel, accessories, footwear, shirts, jackets]
   - host: nepentheslondon.com
     name: "Nepenthes London"
   - host: pickingsandparry.com
     name: "Pickings & Parry"
+    skip: terms
   - host: shopcanoeclub.com
     name: "Canoe Club"
+    skip: terms
   - host: shopneighbour.com
     name: "Neighbour"
   - host: shopwittmore.com
     name: "Wittmore"
   - host: standardandstrange.com
     name: "Standard & Strange"
+    skip: terms
   - host: store.unionlosangeles.com
     name: "Union Los Angeles"
   - host: tres-bien.com
@@ -42,12 +49,14 @@ shops:
     name: "WDLT117"
   - host: witheredfig.com
     name: "Withered Fig"
+    skip: terms
   - host: www.8and9.com
     name: "8&9"
   - host: www.albamclothing.com
     name: "Albam"
   - host: www.blueingreensoho.com
     name: "Blue in Green"
+    skip: terms
   - host: www.caliroots.com
     name: "Caliroots"
   - host: www.clutch-cafe.com
@@ -61,18 +70,23 @@ shops:
     feeds: [mens, womens, all]
   - host: www.fransboonestore.com
     name: "Frans Boone"
+    skip: terms
   - host: www.lessoneseven.com
     name: "Lessoneseven"
+    skip: terms
   - host: www.mfpen.com
     name: "mfpen"
   - host: www.mohawkgeneralstore.com
     name: "Mohawk General Store"
+    skip: terms
   - host: www.muttonheadstore.com
     name: "Muttonhead"
+    skip: terms
   - host: www.norseprojects.com
     name: "Norse Projects"
   - host: www.notre-shop.com
     name: "Notre"
+    skip: terms
   - host: www.oipolloi.com
     name: "Oi Polloi"
   - host: www.peggsandson.com
@@ -89,6 +103,7 @@ shops:
     name: "STAG"
   - host: www.storymfg.com
     name: "Story mfg."
+    skip: terms
   - host: www.stuartslondon.com
     name: "Stuarts London"
   - host: www.sunspel.com
@@ -97,6 +112,7 @@ shops:
     name: "The Inoue Brothers"
   - host: www.triads.co.uk
     name: "Triads"
+    skip: terms
   - host: www.universalworks.co.uk
     name: "Universal Works"
   - host: www.youmustcreate.com

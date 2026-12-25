@@ -2,7 +2,7 @@
 
 해외 몰의 전 상품을 하루 한 번 받아, 가격이나 재고가 바뀐 날만 기록합니다. 할인 시기를 예측하고 채점할 때 쓰는 바탕 자료입니다.
 
-- **몰 목록:** `data/shops.yaml`. 공개 상품 목록(`/products.json`)이 열려 있는 Shopify 몰만 넣습니다.
+- **몰 목록:** `data/shops.yaml`. 공개 상품 목록(`/products.json`)이 열려 있는 Shopify 몰만 넣습니다. 이용약관이 자동 수집을 금지한 몰은 `skip: terms`로 표시하고 받지 않습니다.
 - **몰별 하루 요약:** `data/daily.csv`. 재고 있는 상품 수, 그중 할인 상품 수, 할인율 중앙값(%)입니다.
 - **전체 기록:** [price-db 릴리스](https://github.com/dlwjdgh95-byte/shopping/releases/tag/price-db)의 `pricedb-날짜.sqlite.gz`. 가장 최근 파일에 처음부터의 기록이 모두 들어 있습니다.
 
@@ -32,7 +32,7 @@ python3 -m pricedb --db pricedb.sqlite --only kestin.co
 | 상태 | 뜻 |
 | --- | --- |
 | `ok` | 전 상품을 받음 |
-| `partial` | 25,000개가 넘어 나눠 받은 몰(END., Kith). 일부 빠질 수 있어, 사라진 상품은 판정하지 않음 |
+| `partial` | 25,000개가 넘어 나눠 받은 몰(END.). 일부 빠질 수 있어, 사라진 상품은 판정하지 않음 |
 | `suspect` | 상품 수가 직전의 70% 아래로 줄어 의심됨. 받은 가격은 기록하되 사라진 상품은 판정하지 않음 |
 | `failed` | 못 읽음. 그 몰은 전날 상태로 남음 |
 
