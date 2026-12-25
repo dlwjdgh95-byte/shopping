@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS sale_pages(
 """
 MISSES = 2      # 이만큼 연달아 안 보이면 내려간 것으로 본다(쪽을 넘기는 사이 한 번 빠질 수 있음)
 SHRINK = 0.7    # 상품 수가 직전의 70% 아래로 줄면 잘못 읽은 것으로 의심한다
+SUSPECT_DAYS = 7
 
 
 @dataclass
@@ -70,14 +71,18 @@ def save(db: sqlite3.Connection, day: str, name: str, cat: Catalog) -> Result:
     """몰 하나의 하루치를 한 번에 저장한다. 중간에 실패하면 그 몰은 전날 상태로 남는다."""
     last = db.execute("SELECT status FROM runs WHERE host=? AND day<? ORDER BY day DESC LIMIT 1",
                       (cat.host, day)).fetchone()
-    size = db.execute("SELECT products FROM runs WHERE host=? AND day<? AND status<>'failed' ORDER BY day DESC LIMIT 1",
-                      (cat.host, day)).fetchone()
+    size = db.execute("SELECT products, day FROM runs WHERE host=? AND day<? AND status IN ('ok','partial') "
+                      "ORDER BY day DESC LIMIT 1", (cat.host, day)).fetchone()
+    # 줄어든 채로 일주일이 지나면 정말 줄어든 것으로 받아들인다
+    shrunk = size and db.execute("SELECT count(*) FROM runs WHERE host=? AND day>? AND day<? AND status='suspect'",
+                                 (cat.host, size[1], day)).fetchone()[0]
+    counted = db.execute("SELECT 1 FROM runs WHERE host=? AND day=? AND status='ok'", (cat.host, day)).fetchone()
     res = Result("ok", last[0] if last else None, products=len(cat.products), note=cat.note)
     if not cat.error and not cat.products:
         cat.error = "상품이 0개"
     if cat.error:
         res.status, res.note, res.products = "failed", cat.error, 0
-    elif size and len(cat.products) < size[0] * SHRINK:
+    elif size and len(cat.products) < size[0] * SHRINK and shrunk < SUSPECT_DAYS:
         res.status, res.note = "suspect", f"상품 수가 {size[0]:,}개에서 {len(cat.products):,}개로 줄어듦"
     elif not cat.complete:
         res.status = "partial"
@@ -86,7 +91,7 @@ def save(db: sqlite3.Connection, day: str, name: str, cat: Catalog) -> Result:
                    "currency=COALESCE(excluded.currency, currency)", (cat.host, name, cat.currency))
         if res.status != "failed":
             res.in_stock, res.on_sale, res.median_discount = summarize(cat)
-            res.changes = _apply(db, day, cat, gone=res.status == "ok")
+            res.changes = _apply(db, day, cat, gone=res.status == "ok" and not counted)  # 하루에 두 번 세지 않는다
         db.execute("INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?,?,?,?)",
                    (day, cat.host, res.status, res.products, res.in_stock, res.on_sale,
                     res.median_discount, res.changes, res.note))

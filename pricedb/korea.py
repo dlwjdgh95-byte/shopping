@@ -12,16 +12,18 @@ import urllib.parse
 from .fetch import Blocked, Catalog, Product, Shop, Variant, local_id
 
 MAX_REQUESTS = 600  # 몰 하나에 하루 최대 요청 수. 넘으면 partial로 남는다
+STALE_PAGES = 3
 AMOUNT = r"(?:₩|KRW|\\)?\s*(\d{1,3}(?:,\d{3})+|\d{4,8})(?![\d-])"
 LABELS = r"할인판매가|최적할인가|판매가격?|소비자가|정상가|할인가|세일가|SALE"
 LABELED = re.compile(rf"(?:{LABELS})\s*:?\s*{AMOUNT}")
 BARE = re.compile(r"(?:₩|KRW)\s*(\d{1,3}(?:,\d{3})+)|(\d{1,3}(?:,\d{3})+)\s*원")
-NOISE = re.compile(rf"(?:배송비|적립금|쿠폰|월)[^\d]{{0,12}}{AMOUNT}\s*원?")
+NOISE = re.compile(  # 가격이 아닌 금액: 배송비, 월 할부금, "30,000원 할인"
+    rf"(?:(?:배송비|적립금|쿠폰)(?:(?!{LABELS})\D){{0,12}}|(?<!\w)월\s*){AMOUNT}\s*원?|{AMOUNT}\s*원?\s*(?:할인(?!판매|가)|OFF\b|↓)")
 SOLD_OUT = re.compile(r"sold\s?-?out|품절|재고없음|out of stock", re.I)
 ICON = re.compile(r"<img[^>]*(?:ico_product_soldout|alt=[\"'](?:품절|sold\s?-?out)[\"'])", re.I)  # 카페24 품절 아이콘
 UI = re.compile(r"관심상품|^브랜드\s*:|링크이동|장바구니|품절|sold\s?-?out|wish\s?list|add to cart|^new$|^\d+$", re.I)
 CATEGORY = re.compile(r"/product/([\w-]*list[\w-]*)\.html\?(?:[^\"'#]*&(?:amp;)?)?cate_no=(\d+)|/category/[^/\"']+/(\d+)")
-ITEM = re.compile(r"<\w+[^>]*\bid=[\"']anchorBoxId_(\d+)")
+ITEM = re.compile(r"<(\w+)[^>]*\bid=[\"']anchorBoxId_(\d+)")
 ANCHOR = re.compile(r"(?s)<a\b([^>]*)>(.*?)</a>")
 NAME = re.compile(r"(?s)class=\"name\s*\"[^>]*>(.*?)</(?:div|p|strong)>")
 BRAND_ROW = re.compile(r"(?s)>\s*브랜드\s*(?::\s*)?(<.*?)</li>")
@@ -46,18 +48,28 @@ def prices(text: str) -> tuple[int, int | None] | None:
     return min(found), max(found) if max(found) > min(found) else None
 
 
+def close(page: str, m: re.Match) -> int:
+    """상품 칸이 닫히는 자리. 마지막 상품 뒤의 최근 본 상품 같은 글을 섞지 않는다."""
+    depth = 0
+    for t in re.finditer(rf"<(/?){m[1]}\b", page[m.start():m.start() + 15000]):
+        depth += -1 if t[1] else 1
+        if depth == 0:
+            return m.start() + t.start()
+    return m.start() + 15000
+
+
 def parse_list(host: str, page: str, worded: set[int]) -> dict[int, Product]:
     """worded에는 품절이라는 글자가 있는 상품을 담는다. 화면 틀에 늘 들어 있는 몰이 있어 따로 판단한다."""
     out = {}
+    page = re.sub(r"(?s)<!--.*?-->|<(script|style)\b.*?</\1>", " ", page)
     marks = list(ITEM.finditer(page))
     for i, m in enumerate(marks):
-        end = marks[i + 1].start() if i + 1 < len(marks) else m.start() + 15000
-        raw = re.sub(r"(?s)<!--.*?-->|<(script|style)\b.*?</\1>", " ", page[m.start():end])
+        raw = page[m.start():min(close(page, m), marks[i + 1].start() if i + 1 < len(marks) else len(page))]
         text = plain(raw)
         price = prices(text)
         if not price:  # 화보, 매장 전용처럼 값이 없는 칸
             continue
-        no, link = int(m[1]), LINK.search(raw)
+        no, link = int(m[2]), LINK.search(raw)
         slug = urllib.parse.unquote(link[1]).replace("-", " ").strip() if link else ""
         names = [LABEL.sub("", plain(m[2])) for m in ANCHOR.finditer(raw) if re.search(rf"\b{no}\b", m[1])]
         # 상품 링크의 글자, 주소, 사진 설명 순으로 이름다운 첫 번째를 쓴다
@@ -87,7 +99,7 @@ def collect(host: str) -> Catalog:
             raise Blocked("분류 목록을 찾지 못함")
         requests = 0
         for no, name in queue.items():
-            before: set[int] = set()
+            before, stale = set(), 0
             for page in range(1, 1000):
                 if requests >= MAX_REQUESTS:
                     cat.note = f"하루 요청 한도 {MAX_REQUESTS}회까지만 읽음"
@@ -101,7 +113,9 @@ def collect(host: str) -> Catalog:
                     raise
                 new = items.keys() - cat.products.keys()
                 cat.products.update(items)
-                if not new or items.keys() == before:  # 이미 다 본 분류이거나 마지막 쪽
+                stale = 0 if new else stale + 1
+                # 마지막 쪽이거나, 다른 분류에서 이미 다 본 분류. 신상품 분류와 앞쪽만 겹칠 수 있어 세 쪽까지 본다
+                if not items or items.keys() == before or stale == STALE_PAGES:
                     break
                 before = set(items)
     except Blocked as e:

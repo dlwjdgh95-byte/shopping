@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import urllib.error
 
 import pytest
@@ -224,3 +225,64 @@ def test_woo_product():
     p = woo.parse(HOST, {"id": 7, "name": "Oxford &amp; Co", "permalink": "https://shop.test/p/", "is_in_stock": True,
                          "prices": {"price": "7000", "regular_price": "10000", "currency_minor_unit": 2}})
     assert (p.title, p.variants[0].price, p.variants[0].compare_at) == ("Oxford & Co", 7000, 10000)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("비치 타월 소비자가 : 50,000원 판매가 : 40,000원", (40000, 50000)),
+    ("100,000원 70,000원 (30,000원 할인)", (70000, 100000)),
+    ("무료배송쿠폰 판매가 50,000원 월 4,200원", (50000, None)),
+    ("소비자가 100,000원 할인판매가 70,000원", (70000, 100000)),
+])
+def test_cafe24_prices(text, expected):
+    assert korea.prices(text) == expected
+
+
+def test_cafe24_last_item_ignores_footer():
+    items = korea.parse_list(HOST, cafe24_item(1) + "최근 본 상품 할인판매가 : 10,000원 품절", worded := set())
+    assert [p.variants[0].price for p in items.values()] == [10000000] and not worded
+
+
+def test_cafe24_category_overlapping_new_arrivals(monkeypatch):
+    pages = {"/robots.txt": "", "/": '<a href="/category/new/1/"><a href="/category/outer/2/">',
+             "/product/list.html?cate_no=1&page=1": cafe24_item(1),
+             "/product/list.html?cate_no=2&page=1": cafe24_item(1),
+             "/product/list.html?cate_no=2&page=2": cafe24_item(2)}
+    monkeypatch.setattr(fetch, "get", lambda url: pages.get(url.removeprefix(f"https://{HOST}"), ""))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    assert len(korea.collect(HOST).products) == 2
+
+
+def test_lasting_shrink_stays_suspect_then_accepted(db):
+    full = {i: (100, None, True) for i in range(1, 11)}
+    less = {1: full[1]}
+    store.save(db, "2026-01-01", "몰", catalog(full))
+    states = [store.save(db, f"2026-01-{d:02}", "몰", catalog(less)).status for d in range(2, 10)]
+    assert states == ["suspect"] * 7 + ["ok"]
+
+
+def test_two_runs_a_day_count_one_miss(db):
+    full = {i: (100, None, True) for i in range(1, 11)}
+    less = {i: v for i, v in full.items() if i != 1}
+    store.save(db, "2026-01-01", "몰", catalog(full))
+    for _ in range(2):
+        assert store.save(db, "2026-01-02", "몰", catalog(less)).changes == 0
+    assert store.save(db, "2026-01-03", "몰", catalog(less)).changes == 1
+
+
+def test_robots_with_bom():
+    assert not fetch.allowed(fetch.parse_robots("\ufeffUser-agent: *\nDisallow: /"), "/x")
+
+
+def test_slow_shop_stops(monkeypatch):
+    monkeypatch.setattr(fetch, "get", lambda url: "")
+    monkeypatch.setattr(fetch, "SHOP_SECONDS", -1)
+    assert fetch.collect(HOST).error == "시간 초과"
+
+
+def test_woo_short_page_is_not_the_end(monkeypatch):
+    item = {"name": "a", "permalink": "", "prices": {"price": "1", "regular_price": "1", "currency_code": "EUR"}}
+    pages = iter(["", json.dumps([{**item, "id": 1}]), json.dumps([{**item, "id": 2}]), "[]"])
+    monkeypatch.setattr(fetch, "get", lambda url: next(pages))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    cat = woo.collect(HOST)
+    assert len(cat.products) == 2 and cat.complete

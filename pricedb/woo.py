@@ -29,12 +29,12 @@ def collect(host: str) -> Catalog:
             batch = shop.json(f"/wp-json/wc/store/v1/products?per_page={SIZE}&page={page}")
             if not isinstance(batch, list):
                 raise Blocked("상품 목록이 아님")
+            if not batch:  # 숨긴 상품 때문에 중간 쪽이 덜 찰 수 있어, 빈 쪽에서만 멈춘다
+                return cat
             for p in batch:
                 item = parse(host, p)
                 cat.products[item.id] = item
                 cat.currency = p["prices"]["currency_code"]
-            if len(batch) < SIZE:
-                return cat
         cat.complete = False
     except (Blocked, KeyError, ValueError) as e:
         cat.error, cat.complete = str(e) or type(e).__name__, False

@@ -19,6 +19,7 @@ DELAY = 1.0
 PAGE = 250
 MAX_PAGES = 100  # Shopify는 100쪽(25,000개)까지만 보여 준다
 TRIES = 3
+SHOP_SECONDS = 3600  # 몰 하나에 쓰는 최대 시간. 느린 몰 하나 때문에 하루 전체를 잃지 않게 한다
 SALE = re.compile(r"sale|black-?friday|bfcm|cyber|boxing|markdown|outlet|archive", re.I)
 
 
@@ -85,7 +86,7 @@ def get(url: str, timeout: int = 40) -> str:
 def parse_robots(text: str) -> list[tuple[str, bool]]:
     """우리에게 적용되는 규칙(User-agent: *)만 (경로, 허용) 목록으로 뽑는다."""
     rules, applies, in_agents = [], False, False
-    for line in text.splitlines():
+    for line in text.removeprefix("\ufeff").splitlines():
         key, _, value = line.split("#", 1)[0].partition(":")
         key, value = key.strip().lower(), value.strip()
         if key == "user-agent":
@@ -131,6 +132,7 @@ def parse_product(p: dict) -> Product:
 class Shop:
     def __init__(self, host: str):
         self.host = host
+        self.deadline = time.monotonic() + SHOP_SECONDS
         try:
             self.rules = parse_robots(get(f"https://{host}/robots.txt"))
         except Blocked as e:
@@ -141,6 +143,8 @@ class Shop:
     def text(self, path: str) -> str:
         if not allowed(self.rules, path):
             raise Blocked("robots.txt가 막음")
+        if time.monotonic() > self.deadline:
+            raise Blocked("시간 초과")
         time.sleep(DELAY)
         return get(f"https://{self.host}{path}")
 
