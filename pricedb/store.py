@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS sale_pages(
   PRIMARY KEY(host, handle, published_at)) WITHOUT ROWID;
 -- 최저가 알림을 보낸 추천 상품
 CREATE TABLE IF NOT EXISTS alerts(host TEXT, handle TEXT, day TEXT, price INTEGER, PRIMARY KEY(host, handle));
+-- 상품마다 마지막으로 알린, 한국에서 받는 금액(원)
+CREATE TABLE IF NOT EXISTS told(pick TEXT PRIMARY KEY, day TEXT, total INTEGER);
 -- 몰은 읽혔는데 못 찾은 추천 상품. told=1은 알림을 보냄
 CREATE TABLE IF NOT EXISTS lost(host TEXT, handle TEXT, since TEXT, told INTEGER DEFAULT 0, PRIMARY KEY(host, handle));
 """
