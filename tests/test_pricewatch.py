@@ -70,7 +70,7 @@ class PricewatchTest(unittest.TestCase):
 
     def test_config_file_is_valid(self):
         cfg = core.load_config()
-        self.assertGreaterEqual(len(cfg["watches"]), 1)
+        self.assertIn("knit", cfg["sizes"])
 
     def test_chunks(self):
         self.assertEqual(chunks(["a" * 10, "b" * 10], limit=15), [("a" * 10, 1), ("b" * 10, 1)])
