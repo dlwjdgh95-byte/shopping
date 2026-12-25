@@ -135,7 +135,7 @@ def test_collect_reads_past_short_pages(monkeypatch):
 
 
 def test_collect_stops_midway_is_a_failure(monkeypatch):
-    fake_site(monkeypatch, {"/meta.json": "{}", "/products.json?limit=250&page=1": '{"products":[%s]}' % item(1)})
+    fake_site(monkeypatch, {"/meta.json": '{"currency":"GBP"}', "/products.json?limit=250&page=1": '{"products":[%s]}' % item(1)})
     assert fetch.collect(HOST).error == "HTTP 404"
 
 
