@@ -8,6 +8,7 @@ robots.txt가 막는 정렬·가격 필터 파라미터는 쓰지 않는다. 그
 """
 from __future__ import annotations
 
+import datetime as dt
 import html
 import json
 import re
@@ -19,7 +20,10 @@ from . import fetch
 from .core import my_sizes, norm
 
 NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
-SIZE_IN_TEXT = re.compile(r"サイズ\s*[】:：]?\s*([A-Za-z0-9.]+(?:\s?cm)?)")
+LETTER_SIZE = "XXS|XS|S|M|L|XL|XXL|2XL|3XL"
+# "サイズ：M", "【サイズ】US M"은 읽고, "サイズ：Medium"이나 "サイズ 1. 着丈"(치수 목록)은 넘긴다
+SIZE_IN_TEXT = re.compile(
+    rf"サイズ[ \t　]*(?:[】:：]\s*)?((?:(?:US|UK|EU|JP)\s?)?(?:{LETTER_SIZE})|\d{{1,2}}(?:\.5)?(?:\s?cm)?)(?![A-Za-z0-9.])", re.I)
 
 
 @dataclass
@@ -78,7 +82,7 @@ def parse_paypay_size(page: str) -> str | None:
     if found.get("size"):
         return found["size"]
     dm = SIZE_IN_TEXT.search(found.get("desc", ""))
-    return dm.group(1) if dm else None
+    return re.sub(r"^(US|UK|EU|JP)\s?", "", dm.group(1), flags=re.I) if dm else None
 
 
 def parse_rakuma_search(page: str) -> list[Listing]:
@@ -95,6 +99,8 @@ def parse_rakuma_search(page: str) -> list[Listing]:
         out.append(Listing("rakuma", url.group(1).rsplit("/", 1)[1], html.unescape(name.group(1)),
                            html.unescape(brand.group(1)) if brand else "",
                            int(price.group(1)), url.group(1)))
+    if not out and page.count("item-box__soldout_ribbon") < max(1, page.count('<div class="item-box">')):
+        raise fetch.Blocked("매물을 하나도 읽지 못함(화면 개편이나 차단일 수 있음)")
     return out
 
 
@@ -105,7 +111,7 @@ def parse_rakuma_size(page: str) -> str | None:
     return None
 
 
-TITLE_SIZE = re.compile(r"(?<![A-Za-z])(XXS|XS|S|M|L|XL|XXL|2XL|3XL)(?![A-Za-z])", re.I)
+TITLE_SIZE = re.compile(rf"(?<![A-Za-z])({LETTER_SIZE})(?![A-Za-z])", re.I)
 
 
 def size_from_title(title: str) -> str | None:
@@ -124,12 +130,15 @@ def size_ok(size: str | None, wanted: set[str]) -> bool | None:
     return s in {w.removesuffix("cm") for w in wanted}
 
 
+def has_word(text: str, word: str) -> bool:
+    """영문은 단어 경계로 찾는다(YMC가 YMCA에, GU가 Regular에 걸리지 않게)."""
+    return re.search(rf"(?<![a-z]){re.escape(word.lower())}(?![a-z])", text.lower()) is not None
+
+
 def brand_ok(listing: Listing, brands: list[str]) -> bool:
     if not brands:
         return True
-    hay = f"{listing.brand} {listing.title}".lower()
-    # 영문 브랜드는 단어 경계로(YMC가 YMCA에 걸리지 않게)
-    return any(re.search(rf"(?<![a-z]){re.escape(b.lower())}(?![a-z])", hay) for b in brands)
+    return any(has_word(f"{listing.brand} {listing.title}", b) for b in brands)
 
 
 def format_listing(l: Listing, sized: bool | None) -> str:
@@ -146,6 +155,8 @@ SEARCH_URL = {
 }
 DETAIL_BASE = {"paypay": "https://paypayfleamarket.yahoo.co.jp", "rakuma": "https://item.fril.jp"}
 MAX_DETAILS = 20  # 한 번 실행에 상세 페이지는 이만큼만 연다
+MAX_DETAIL_FAILS = 3  # 한 마켓에서 상세를 이만큼 못 읽으면 이번 실행에서는 그만 연다
+KEEP_DAYS = 14  # 검색 상위에서 잠깐 밀려난 매물을 또 알리지 않도록, 이만큼 안 보여야 기록을 지운다
 
 
 def search(market: str, query: str) -> list[Listing]:
@@ -161,49 +172,60 @@ def detail_size(l: Listing) -> str | None:
     return parse_paypay_size(page) if l.market == "paypay" else parse_rakuma_size(page)
 
 
-def run(cfg: dict, state: dict) -> tuple[list[str], list[str]]:
-    """새 매물 알림 문장들과 문제 목록을 돌려준다. state를 갱신한다.
+def run(cfg: dict, state: dict, today: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """새 매물 알림 (문장, state 키) 목록과 문제 목록을 돌려준다. state를 갱신한다.
 
-    state[key] = {"price": 가격, "size": 사이즈 또는 null}. 한 번 본 매물은 상세를 다시 열지 않고,
-    가격이 내려갔을 때만 다시 알린다. 검색 결과에서 사라진 매물은 지운다.
+    state[key] = {"price": 알린 가장 낮은 값, "size": 사이즈 또는 null, "alerted": 알렸는지, "seen": 마지막으로 본 날}.
+    한 번 본 매물은 상세를 다시 열지 않고, 알린 값보다 내려갔을 때만 다시 알린다.
+    사이즈가 안 맞아 알리지 않은 매물은, 나중에 내 사이즈 설정이 바뀌면 그때 알린다.
     """
-    messages, problems, current = [], [], set()
-    unread = set()  # 이번에 검색하지 못한 마켓. 기록을 지우지 않는다
-    details = 0
+    items, problems, unread = [], [], set()
+    details, fails = 0, {}
     for w in cfg.get("flea") or []:
+        market = w["market"]
         try:
-            listings = search(w["market"], w["query"])
-        except (fetch.Blocked, OSError, KeyError, TypeError, ValueError) as e:  # 뒤 셋은 화면 개편
-            problems.append(f"{w['market']} '{w['query']}': 읽기 실패 ({type(e).__name__} {e})")
-            unread.add(w["market"])
+            listings = search(market, w["query"])
+        except Exception as e:  # 한 검색의 문제로 나머지 알림까지 멈추지 않는다
+            problems.append(f"{market} '{w['query']}': 읽기 실패 ({type(e).__name__} {e})")
+            unread.add(market)
             continue
-        time.sleep(fetch.DELAY)
+        finally:
+            time.sleep(fetch.DELAY)
+        print(f"{market} '{w['query']}': {len(listings)}개 읽음")
         if w.get("sizes"):  # 브랜드마다 사이즈가 다를 때(EG 아우터 M 등)
             wanted = {norm(x) for x in w["sizes"]}
         else:
             wanted = my_sizes(cfg, "_flea", w["category"]) if w.get("category") else set()
         for l in listings:
-            if (not brand_ok(l, w.get("brands") or []) or l.price > w.get("max_price", 10**9)
-                    or any(x.lower() in l.title.lower() for x in w.get("exclude") or [])):
-                continue
-            current.add(l.key)
             prev = state.get(l.key)
-            if prev is None:
-                if details >= MAX_DETAILS:
+            if prev:
+                prev["seen"] = today
+            if (not brand_ok(l, w.get("brands") or []) or l.price > w.get("max_price", 10**9)
+                    or any(has_word(l.title, x) for x in w.get("exclude") or [])):
+                continue
+            if prev:
+                l.size = prev.get("size")
+            else:
+                if details >= MAX_DETAILS or fails.get(market, 0) >= MAX_DETAIL_FAILS:
                     continue  # 다음 실행에서 본다
+                details += 1
                 try:
                     l.size = detail_size(l) or size_from_title(l.title)
-                except (fetch.Blocked, OSError):
+                except Exception as e:
+                    fails[market] = fails.get(market, 0) + 1
+                    problems.append(f"{market} 상세 페이지: 읽기 실패 ({type(e).__name__} {e})")
                     continue
-                details += 1
-                time.sleep(fetch.DELAY)
-            else:
-                l.size = prev.get("size")
+                finally:
+                    time.sleep(fetch.DELAY)
             sized = size_ok(l.size, wanted) if wanted else True
-            if sized is not False and (prev is None or l.price < prev["price"]):
-                messages.append(format_listing(l, sized))
-            state[l.key] = {"price": l.price, "size": l.size}
-    for key in [k for k in state if k.startswith("flea:") and k not in current
+            alerted = bool(prev and prev.get("alerted"))
+            price = min(l.price, prev["price"]) if alerted else l.price
+            if sized is not False and (not alerted or l.price < prev["price"]):
+                items.append((format_listing(l, sized), l.key))
+                alerted = True
+            state[l.key] = {"price": price, "size": l.size, "alerted": alerted, "seen": today}
+    oldest = (dt.date.fromisoformat(today) - dt.timedelta(days=KEEP_DAYS)).isoformat()
+    for key in [k for k, v in state.items() if k.startswith("flea:") and v["seen"] < oldest
                 and k.split(":")[1] not in unread]:
         del state[key]
-    return messages, problems
+    return items, problems

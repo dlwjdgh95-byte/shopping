@@ -153,8 +153,9 @@ def save_state(state: dict, path: Path = STATE) -> None:
 def new_deals(deals: list[Deal], state: dict, today: str, unread=()) -> list[Deal]:
     """처음 보는 딜이거나, 전에 알린 값보다 더 싸진 딜만 남기고 state를 갱신한다.
 
+    state에는 지금까지 알린 가장 낮은 값을 둔다. 올랐다가 제자리로 내려온 것은 다시 알리지 않는다.
     조건에서 빠진 상품(품절·세일 종료)은 state에서 지워서, 나중에 다시 세일하면 또 알린다.
-    이번에 읽지 못한 몰(unread)의 기록은 그대로 둔다. 지우면 복구된 뒤 같은 딜을 또 알리게 된다.
+    이번에 다 읽지 못한 몰(unread)의 기록은 그대로 둔다. 지우면 복구된 뒤 같은 딜을 또 알리게 된다.
     """
     fresh = []
     current = {d.key for d in deals}
@@ -162,25 +163,36 @@ def new_deals(deals: list[Deal], state: dict, today: str, unread=()) -> list[Dea
         prev = state.get(d.key)
         if prev is None or d.price < prev["price"]:
             fresh.append(d)
-        state[d.key] = {"price": d.price, "since": (prev or {}).get("since", today)}
+        state[d.key] = {"price": min(d.price, prev["price"]) if prev else d.price,
+                        "since": (prev or {}).get("since", today)}
     keep = ("flea:", PROBLEM, *(f"{shop}:" for shop in unread))
     for key in [k for k in state if k not in current and not k.startswith(keep)]:
         del state[key]
     return fresh
 
 
-def new_problems(problems: list[str], state: dict, today: str) -> list[str]:
-    """읽기 실패는 처음 한 번만 알린다. 복구되면 기록을 지워, 다시 실패할 때 또 알린다.
+def new_problems(problems: list[str], state: dict, today: str) -> list[tuple[str, str]]:
+    """읽기 실패는 처음 한 번만 알린다. (문장, state 키) 목록을 돌려준다.
 
+    복구되면 기록을 지워, 다시 실패할 때 또 알린다.
     문제 문장은 "대상: 내용" 꼴이고, 대상이 같으면 같은 문제로 본다(오류 코드가 바뀌어도 반복하지 않음).
     """
     current = {PROBLEM + p.split(": ", 1)[0]: p for p in problems}
-    fresh = [p for key, p in current.items() if key not in state]
+    fresh = [(p, key) for key, p in current.items() if key not in state]
     for key in [k for k in state if k.startswith(PROBLEM) and k not in current]:
         del state[key]
     for key in current:
         state.setdefault(key, {"since": today})
     return fresh
+
+
+def undo_unsent(state: dict, before: dict, keys: list[str]) -> None:
+    """보내지 못한 알림의 기록을 실행 전으로 되돌려, 다음 실행에서 다시 보내게 한다."""
+    for key in keys:
+        if key in before:
+            state[key] = before[key]
+        else:
+            state.pop(key, None)
 
 
 def format_deal(d: Deal) -> str:

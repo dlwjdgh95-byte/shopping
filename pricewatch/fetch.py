@@ -14,6 +14,7 @@ import urllib.robotparser
 
 USER_AGENT = "shopping-pricewatch/0.1 (personal wishlist watcher; github.com/dlwjdgh95-byte/shopping)"
 DELAY = 1.0
+PAGE_SIZE = 250  # products.json이 한 번에 주는 최대 개수
 
 
 class Blocked(Exception):
@@ -56,17 +57,19 @@ def shopify_products(base: str, max_pages: int = 3) -> list[dict]:
         raise Blocked("robots.txt가 막음")
     products = []
     for page in range(1, max_pages + 1):
-        url = f"{base.rstrip('/')}/products.json?limit=250&page={page}"
+        url = f"{base.rstrip('/')}/products.json?limit={PAGE_SIZE}&page={page}"
         try:
             body = _get(url)
         except urllib.error.HTTPError as e:
             raise Blocked(f"HTTP {e.code}") from e
         try:
             batch = json.loads(body)["products"]
-        except (ValueError, KeyError) as e:
+            if not isinstance(batch, list):
+                raise ValueError("상품 목록이 아님")
+        except (ValueError, KeyError, TypeError) as e:
             raise Blocked("JSON이 아님(봇 확인 화면일 수 있음)") from e
         products.extend(batch)
-        if len(batch) < 250:
+        if len(batch) < PAGE_SIZE:
             break
         time.sleep(DELAY)
     return products

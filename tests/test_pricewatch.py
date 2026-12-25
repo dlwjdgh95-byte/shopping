@@ -73,8 +73,8 @@ class PricewatchTest(unittest.TestCase):
         self.assertGreaterEqual(len(cfg["watches"]), 1)
 
     def test_chunks(self):
-        self.assertEqual(chunks(["a" * 10, "b" * 10], limit=15), ["a" * 10, "b" * 10])
-        self.assertEqual(chunks(["a", "b"]), ["a\n\nb"])
+        self.assertEqual(chunks(["a" * 10, "b" * 10], limit=15), [("a" * 10, 1), ("b" * 10, 1)])
+        self.assertEqual(chunks(["a", "b"]), [("a\n\nb", 2)])
 
 
 if __name__ == "__main__":
