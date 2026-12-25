@@ -174,11 +174,15 @@ class Shop:
                 into[p["id"]] = parse_product(p)
         return False
 
-    def settle(self) -> str | None:
+    def settle(self, country: str) -> str | None:
         """몰의 본국 가격으로 고정한다. 그냥 읽으면 접속한 나라에 따라 가격과 통화가 달라지는 몰이 있다."""
-        meta = self.json("/meta.json")
-        if not isinstance(meta, dict):
-            raise Blocked("몰의 나라를 확인하지 못함")
+        try:
+            meta = self.json("/meta.json")
+        except TimedOut:
+            raise
+        except Blocked:
+            meta = {}
+        meta = {"country": country, **(meta if isinstance(meta, dict) else {})}
         if re.fullmatch(r"[A-Z]{2}", str(meta.get("country"))):
             self.market = f"&country={meta['country']}"
         return meta.get("currency")
@@ -208,11 +212,12 @@ class Shop:
         return found
 
 
-def collect(host: str, feeds: list[str] | None = None) -> Catalog:
+def collect(host: str, feeds: list[str] | None = None, country: str = "") -> Catalog:
+    """country는 몰이 자기 나라를 알려 주지 않을 때 쓸 명부의 나라."""
     cat = Catalog(host)
     try:
         shop = Shop(host)
-        cat.declared = shop.settle()
+        cat.declared = shop.settle(country)
         done = [shop.feed(f, cat.products) for f in feeds or [""]]
     except Blocked as e:
         if isinstance(e, TimedOut) and cat.products:  # 읽은 만큼은 남긴다

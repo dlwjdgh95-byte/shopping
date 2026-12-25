@@ -31,21 +31,16 @@ def since_text(since: str, today: str) -> str:
     return f"{days}일 기록 중 최저" if days >= ENOUGH_DAYS else f"기록 시작 후 최저({days}일째)"
 
 
-def floors(db: sqlite3.Connection) -> dict[str, tuple[int, int | None, int | None]]:
-    """몰별 (할인 상품 수, 할인율 중앙값, 상위 10%가 시작되는 할인율). 살 수 있는 상품만 센다."""
-    found: dict[str, list[int]] = {}
-    for host, off in db.execute(
-            "SELECT host, max(CASE WHEN compare_at>price AND price>0 THEN round(100.0*(compare_at-price)/compare_at) END) "
-            "FROM variants WHERE available=1 AND listed=1 GROUP BY host, product_id"):
-        found.setdefault(host, [])
-        if off:
-            found[host].append(int(off))
-    out = {}
-    for host, offs in found.items():
-        offs.sort()
-        at = lambda share: offs[int(share * (len(offs) - 1))] if len(offs) >= MIN_SALE else None
-        out[host] = len(offs), at(0.5), at(0.9)
-    return out
+def deep(db: sqlite3.Connection, host: str, seen: set[int] | None = None) -> int | None:
+    """그 몰에서 지금 살 수 있는 할인 상품의 상위 10%가 시작되는 할인율. seen은 오늘 읽은 사이즈."""
+    best: dict[int, int] = {}
+    for vid, pid, off in db.execute(
+            "SELECT variant_id, product_id, CAST(round(100.0*(compare_at-price)/compare_at) AS INTEGER) FROM variants "
+            "WHERE host=? AND available=1 AND listed=1 AND compare_at>price AND price>0", (host,)):
+        if seen is None or vid in seen:
+            best[pid] = max(best.get(pid, 0), off)
+    offs = sorted(best.values())
+    return offs[int(0.9 * (len(offs) - 1))] if len(offs) >= MIN_SALE else None
 
 
 def lows(db: sqlite3.Connection, host: str, product_id: int) -> dict[int, tuple[str, int | None, int]]:

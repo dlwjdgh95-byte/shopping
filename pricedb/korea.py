@@ -127,7 +127,8 @@ def parse_product(host: str, no: int, page: str) -> Product | None:
     regular = regular * 100 if regular > price else None
     title = re.search(r'og:title"\s+content="([^"]*)', page)
     pid, sizes = local_id(host, no), stock(page)
-    variants = [Variant(pid, pid, "", "", price * 100, regular, any(sizes.values()) if sizes else True)]
+    variants = [Variant(pid, pid, "", "", price * 100, regular, any(sizes.values()) if sizes
+                        else bool(re.search(r"is_soldout_icon\s*=\s*'F'", page)))]
     variants += [Variant(local_id(host, f"{no}/{size}"), pid, size, "", price * 100, regular, ok)
                  for size, ok in sizes.items()]
     return Product(pid, "", plain(title[1]) if title else str(no), f"/product/detail.html?product_no={no}", "", variants)
@@ -199,7 +200,5 @@ def collect(host: str, wanted: list[int] = ()) -> Catalog:
         for pid, product in detail.items():
             if listed := cat.products.get(pid):
                 product.vendor, product.title = listed.vendor, listed.title
-                if len(product.variants) == 1:  # 고를 사이즈가 없는 상품의 품절은 목록 화면이 더 정확하다
-                    product.variants[0].available = listed.variants[0].available
             cat.products[pid] = product
     return cat

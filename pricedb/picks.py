@@ -141,14 +141,19 @@ def message(s: State, day: str, p90: int | None, won: dict[str, float]) -> str:
 
 def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
     """최저가가 된 추천 상품을 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
-    sent, limits, won = 0, lowest.floors(db), None
+    sent, won, lost = 0, None, []
+    read = {h for (h,) in db.execute("SELECT host FROM runs WHERE day=? AND status!='failed'", (day,))}
     for pick in load():
-        s = look(db, pick, seen)
-        if not s or not s.sizes:
+        if pick["host"] not in read:
             continue
-        p90 = limits.get(pick["host"], (0, None, None))[2]
+        s = look(db, pick, seen)
         key = pick["host"], pick["handle"]
         before = db.execute("SELECT price FROM alerts WHERE host=? AND handle=?", key).fetchone()
+        if not s and not before:
+            lost.append(pick)
+        if not s or not s.sizes:
+            continue
+        p90 = lowest.deep(db, pick["host"], seen)
         if not lowest.is_lowest(s.price, s.regular, s.low, p90, before and before[0]):
             continue
         won = won or rates()
@@ -161,7 +166,11 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
             with db:
                 db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (*key, day, s.price))
             sent += 1
-    print(f"추천 상품 최저가 알림 {sent}건")
+    # 주소나 사이즈 표기가 바뀐 상품은 알릴 수 없으므로, 못 찾았다고 한 번 알린다
+    if lost and send("위시리스트에서 못 찾은 상품\n" + "\n".join(f"{p['name']}({p['shop']}) {url(p)}" for p in lost)):
+        with db:
+            db.executemany("INSERT INTO alerts VALUES(?,?,?,NULL)", [(p["host"], p["handle"], day) for p in lost])
+    print(f"추천 상품 최저가 알림 {sent}건, 못 찾은 상품 {len(lost)}개")
     return sent
 
 
@@ -169,13 +178,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="pricedb.sqlite")
     db = store.connect(ap.parse_args().db)
-    limits, won = lowest.floors(db), rates()
+    won = rates()
     for pick in load():
         s = look(db, pick)
         if not s:
             print(pick["pick"], pick["shop"], "DB에 없음")
             continue
-        p90 = limits.get(pick["host"], (0, None, None))[2]
+        p90 = lowest.deep(db, pick["host"])
         krw, guess = in_won(s, won)
         off = store.discount(s.price, s.regular)
         print(pick["pick"], pick["shop"], f"{s.price / 100:,.0f} {s.currency}", f"{off}%", f"기준 {lowest.floor(p90)}%",

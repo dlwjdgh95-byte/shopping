@@ -184,7 +184,7 @@ def test_registry_is_consistent():
 
 
 def test_collect_picks_reader_by_platform(monkeypatch):
-    monkeypatch.setattr(fetch, "collect", lambda host, feeds: ("shopify", feeds))
+    monkeypatch.setattr(fetch, "collect", lambda host, feeds, country: ("shopify", feeds))
     monkeypatch.setattr(korea, "collect", lambda host, wanted: "cafe24")
     monkeypatch.setattr(woo, "collect", lambda host: "woo")
     pick = lambda platform, feeds="": cli.collect({"host": HOST, "platform": platform, "feeds": feeds})
@@ -347,7 +347,7 @@ def test_unverified_currency_keeps_the_stored_one(db):
 
 def test_lasting_currency_change_restarts_the_record(db):
     store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
-    for day, status in (("2026-01-02", "failed"), ("2026-01-09", "ok")):
+    for day, status in (("2026-01-02", "failed"), ("2026-01-08", "failed"), ("2026-01-09", "ok")):
         cat = catalog({1: (150, None, True)})
         cat.currency = "USD"
         assert store.save(db, day, "몰", cat).status == status
@@ -446,11 +446,26 @@ def test_cafe24_wanted_page_wins_over_list(monkeypatch):
     assert (p.title, p.variants[0].price) == ("울 니트", 9000000)
 
 
-def test_floors_need_enough_sales(db):
+def test_deep_discount_counts_only_what_was_read(db):
     store.save(db, "2026-01-01", "몰", catalog({i: (100 - i, 100, True) for i in range(1, 21)}))
-    assert lowest.floors(db) == {HOST: (20, 10, 18)}
-    store.save(db, "2026-01-02", "몰", catalog({i: (100 - (i < 5), 100, True) for i in range(1, 21)}))
-    assert lowest.floors(db) == {HOST: (4, None, None)}
+    assert lowest.deep(db, HOST) == 18
+    assert lowest.deep(db, HOST, set(range(1, 11))) == 9
+    assert lowest.deep(db, HOST, {1, 2}) is None
+
+
+def test_lost_pick_is_reported_once(db, monkeypatch):
+    monkeypatch.setattr(picks, "load", lambda: [pick(handle="gone")])
+    store.save(db, "2026-01-01", "몰", catalog({1: (100, None, True)}))
+    sent = []
+    for _ in range(2):
+        picks.run(db, "2026-01-01", lambda text: sent.append(text) or True, {1})
+    assert len(sent) == 1 and "gone" in sent[0]
+
+
+def test_home_market_from_registry_when_shop_does_not_say(monkeypatch):
+    fake_site(monkeypatch, {"/products.json?limit=250&page=1&country=GB": '{"products":[%s]}' % item(1),
+                            "/products.json?limit=250&page=2&country=GB": '{"products":[]}'})
+    assert len(fetch.collect(HOST, country="GB").products) == 1
 
 
 def test_pick_without_list_price_uses_highest_seen(db):

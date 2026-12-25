@@ -33,7 +33,7 @@ def collect(shop: dict, wanted: list[int] = ()) -> fetch.Catalog:
     if shop["platform"] == "woo":
         return woo.collect(shop["host"])
     # feeds의 *는 몰 전체 목록
-    return fetch.collect(shop["host"], ["" if f == "*" else f for f in shop["feeds"].split()])
+    return fetch.collect(shop["host"], ["" if f == "*" else f for f in shop["feeds"].split()], shop.get("country", ""))
 
 
 def telegram(text: str) -> bool:
@@ -91,10 +91,10 @@ def main() -> int:
                 cat = job.result()
             except Exception as e:  # 몰 하나의 뜻밖의 형식 때문에 나머지를 잃지 않는다
                 cat = fetch.Catalog(shop["host"], complete=False, error=f"{type(e).__name__}: {e}"[:200])
-            if shop["host"] in picked and not cat.error:
-                seen.update(v.id for p in cat.products.values() for v in p.variants)
             res = store.save(db, day, shop["name"], cat)
             results.append((shop["name"], res))
+            if shop["host"] in picked and res.status != "failed":
+                seen.update(v.id for p in cat.products.values() for v in p.variants)
             print(f"{shop['name']}: {res.status}, 상품 {res.products:,}, 할인 {res.on_sale:,}, "
                   f"변화 {res.changes:,} {res.note}", flush=True)
     if args.csv:
