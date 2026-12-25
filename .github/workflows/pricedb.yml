@@ -59,7 +59,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/daily.csv
+          git add data/daily.csv data/lows.csv data/floors.csv
           git diff --cached --quiet && exit 0
           git commit -m "pricedb: 하루 요약"
           for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done

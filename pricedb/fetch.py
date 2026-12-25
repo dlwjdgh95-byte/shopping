@@ -11,6 +11,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -114,7 +115,7 @@ def allowed(rules: list[tuple[str, bool]], path: str) -> bool:
     return best[1]
 
 
-def local_id(host: str, no: int) -> int:
+def local_id(host: str, no: int | str) -> int:
     """몰 안에서만 유일한 번호를 DB 전체에서 겹치지 않게 바꾼다. Shopify 번호(2^53 미만)와도 겹치지 않는다."""
     digest = hashlib.sha256(f"{host}/{no}".encode()).digest()
     return int.from_bytes(digest[:8], "big") >> 2 | 1 << 61
@@ -136,6 +137,7 @@ def parse_product(p: dict) -> Product:
 class Shop:
     def __init__(self, host: str):
         self.host = host
+        self.market = ""
         self.deadline = time.monotonic() + SHOP_SECONDS
         try:
             self.rules = parse_robots(get(f"https://{host}/robots.txt"))
@@ -164,12 +166,32 @@ class Shop:
         """목록 하나를 끝까지 받는다. 100쪽에서 잘리면 False."""
         base = f"/collections/{collection}/products.json" if collection else "/products.json"
         for page in range(1, MAX_PAGES + 1):
-            batch = self.json(f"{base}?limit={PAGE}&page={page}", "products")
+            batch = self.json(f"{base}?limit={PAGE}&page={page}{self.market}", "products")
             if not batch:  # 숨긴 상품 때문에 250개보다 적은 쪽이 중간에 있어, 빈 쪽에서만 멈춘다
                 return True
             for p in batch:
                 into[p["id"]] = parse_product(p)
         return False
+
+    def settle(self) -> str | None:
+        """몰의 본국 가격으로 고정한다. 그냥 읽으면 접속한 나라에 따라 가격과 통화가 달라지는 몰이 있다."""
+        try:
+            meta = self.json("/meta.json")
+        except TimedOut:
+            raise
+        except Blocked:
+            return None
+        if re.fullmatch(r"[A-Z]{2}", str(meta.get("country"))):
+            self.market = f"&country={meta['country']}"
+        return meta.get("currency")
+
+    def price_currency(self, handle: str) -> str | None:
+        """상품 하나를 열어 가격이 실제로 어느 통화인지 본다."""
+        try:
+            product = self.json(f"/products/{urllib.parse.quote(handle)}.json?{self.market.lstrip('&')}".rstrip("?"), "product")
+            return product["variants"][0].get("price_currency")
+        except (Blocked, KeyError, IndexError, TypeError):
+            return None
 
     def sale_pages(self) -> list[tuple[str, str, int]]:
         found = []
@@ -186,19 +208,22 @@ def collect(host: str, feeds: list[str] | None = None) -> Catalog:
     cat = Catalog(host)
     try:
         shop = Shop(host)
-        try:
-            cat.currency = shop.json("/meta.json", "currency")
-        except Blocked:
-            pass
+        base = shop.settle()
         done = [shop.feed(f, cat.products) for f in feeds or [""]]
     except Blocked as e:
         if isinstance(e, TimedOut) and cat.products:  # 읽은 만큼은 남긴다
+            cat.currency = base
             cat.note, cat.complete = "시간 초과로 일부만 읽음", False
             return cat
         cat.error, cat.complete = str(e), False
         return cat
     # 나눠 받은 몰은 모든 상품을 덮었는지 알 수 없어, 사라진 상품을 판정하지 않는다
     cat.complete = all(done) and not feeds
+    first = next(iter(cat.products.values()), None)
+    cat.currency = (shop.price_currency(first.handle) if first else None) or base
+    if first and not cat.currency:
+        cat.error, cat.complete = "가격의 통화를 확인하지 못함", False
+        return cat
     try:
         cat.sale_pages = shop.sale_pages()
     except Blocked as e:

@@ -11,7 +11,7 @@ import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import fetch, korea, store, woo
+from . import fetch, korea, lowest, picks, store, woo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -27,9 +27,9 @@ def load_shops(path: pathlib.Path = ROOT / "data/shops.csv") -> list[dict]:
         return [r for r in csv.DictReader(f) if r["collect"] == "yes"]
 
 
-def collect(shop: dict) -> fetch.Catalog:
+def collect(shop: dict, wanted: list[int] = ()) -> fetch.Catalog:
     if shop["platform"] == "cafe24":
-        return korea.collect(shop["host"])
+        return korea.collect(shop["host"], wanted)
     if shop["platform"] == "woo":
         return woo.collect(shop["host"])
     # feeds의 *는 몰 전체 목록
@@ -78,9 +78,10 @@ def main() -> int:
         shops = [s for s in shops if s["host"] in args.only]
     day = dt.datetime.now(KST).date().isoformat()
     db = store.connect(args.db)
+    wanted = picks.korean_numbers()
     results = []
     with ThreadPoolExecutor(THREADS) as pool:
-        jobs = {pool.submit(collect, s): s for s in shops}
+        jobs = {pool.submit(collect, s, wanted.get(s["host"], [])): s for s in shops}
         for job in as_completed(jobs):
             shop = jobs.pop(job)  # 받은 목록을 바로 비워 메모리를 아낀다
             try:
@@ -91,9 +92,16 @@ def main() -> int:
             results.append((shop["name"], res))
             print(f"{shop['name']}: {res.status}, 상품 {res.products:,}, 할인 {res.on_sale:,}, "
                   f"변화 {res.changes:,} {res.note}", flush=True)
-    db.close()
     if args.csv:
         write_csv(args.csv, day, results)
+    if not args.only:
+        try:
+            if args.csv:
+                lowest.export(db, args.csv.parent)
+            picks.run(db, day, telegram)
+        except Exception as e:  # 알림 문제로 하루치 기록을 버리지 않는다
+            print(f"추천 상품 확인 실패: {type(e).__name__}: {e}")
+    db.close()
     ok = sum(r.status != "failed" for _, r in results)
     print(f"{day}: {ok}/{len(results)}곳, 상품 {sum(r.products for _, r in results):,}개")
     if new := problems(results):

@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS sale_pages(
   host TEXT, handle TEXT, published_at TEXT, products INTEGER, first_seen TEXT,
   PRIMARY KEY(host, handle, published_at)) WITHOUT ROWID;
+-- 최저가 알림을 보낸 추천 상품
+CREATE TABLE IF NOT EXISTS alerts(host TEXT, handle TEXT, day TEXT, price INTEGER, PRIMARY KEY(host, handle));
 """
 MISSES = 2      # 이만큼 연달아 안 보이면 내려간 것으로 본다(쪽을 넘기는 사이 한 번 빠질 수 있음)
 SHRINK = 0.7    # 상품 수가 직전의 70% 아래로 줄면 잘못 읽은 것으로 의심한다
@@ -78,6 +80,9 @@ def save(db: sqlite3.Connection, day: str, name: str, cat: Catalog) -> Result:
                                  (cat.host, size[1], day)).fetchone()[0]
     counted = db.execute("SELECT 1 FROM runs WHERE host=? AND day=? AND status='ok'", (cat.host, day)).fetchone()
     res = Result("ok", last[0] if last else None, products=len(cat.products), note=cat.note)
+    known = db.execute("SELECT currency FROM shops WHERE host=?", (cat.host,)).fetchone()
+    if size and known and known[0] and cat.currency and known[0] != cat.currency:  # 값이 바뀐 것처럼 기록하지 않는다
+        cat.error, cat.currency = f"통화가 {known[0]}에서 {cat.currency}(으)로 바뀜", None
     if not cat.error and not cat.products:
         cat.error = "상품이 0개"
     if cat.error:
