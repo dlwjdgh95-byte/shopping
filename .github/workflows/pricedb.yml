@@ -1,10 +1,16 @@
 name: pricedb
 
-# 매일 한국 시간 오전 6시 40분쯤 국내외 편집샵 전 상품을 받아 바뀐 것만 DB에 쌓는다. 손으로도 실행 가능.
+# 매일 한국 시간 오전 6시 40분쯤 위시리스트를 파는 몰의 상품을 받아 바뀐 것만 DB에 쌓는다.
+# 매달 28일에는 새 위시리스트를 파는 곳을 찾을 수 있게 명부의 모든 몰을 읽는다. 손으로도 실행 가능.
 on:
   schedule:
     - cron: "40 21 * * *"
   workflow_dispatch:
+    inputs:
+      all:
+        description: 명부의 모든 몰 읽기
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,7 +50,10 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python3 -m pricedb --db pricedb.sqlite --csv data/daily.csv
+          ALL: ${{ inputs.all }}
+        run: |
+          if [ "$ALL" = true ] || { [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(TZ=Asia/Seoul date +%d)" = 28 ]; }; then all=--all; fi
+          python3 -m pricedb --db pricedb.sqlite --csv data/daily.csv ${all:-}
       - name: DB 올리기
         run: |
           test "$(sqlite3 pricedb.sqlite 'PRAGMA integrity_check')" = ok

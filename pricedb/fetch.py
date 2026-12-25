@@ -11,6 +11,7 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -55,12 +56,13 @@ class Product:
 @dataclass
 class Catalog:
     host: str
-    currency: str | None = None
+    currency: str | None = None  # 실제 가격에서 확인한 통화
     products: dict[int, Product] = field(default_factory=dict)
     complete: bool = True
     sale_pages: list[tuple[str, str, int]] = field(default_factory=list)  # handle, published_at, 상품 수
     error: str | None = None
     note: str = ""
+    declared: str | None = None  # 몰이 소개에 적은 통화. 확인하지 못했을 때만 쓴다
 
 
 def _wait(error: urllib.error.HTTPError, attempt: int) -> float:
@@ -114,7 +116,7 @@ def allowed(rules: list[tuple[str, bool]], path: str) -> bool:
     return best[1]
 
 
-def local_id(host: str, no: int) -> int:
+def local_id(host: str, no: int | str) -> int:
     """몰 안에서만 유일한 번호를 DB 전체에서 겹치지 않게 바꾼다. Shopify 번호(2^53 미만)와도 겹치지 않는다."""
     digest = hashlib.sha256(f"{host}/{no}".encode()).digest()
     return int.from_bytes(digest[:8], "big") >> 2 | 1 << 61
@@ -136,6 +138,7 @@ def parse_product(p: dict) -> Product:
 class Shop:
     def __init__(self, host: str):
         self.host = host
+        self.market = ""
         self.deadline = time.monotonic() + SHOP_SECONDS
         try:
             self.rules = parse_robots(get(f"https://{host}/robots.txt"))
@@ -164,12 +167,42 @@ class Shop:
         """목록 하나를 끝까지 받는다. 100쪽에서 잘리면 False."""
         base = f"/collections/{collection}/products.json" if collection else "/products.json"
         for page in range(1, MAX_PAGES + 1):
-            batch = self.json(f"{base}?limit={PAGE}&page={page}", "products")
+            batch = self.json(f"{base}?limit={PAGE}&page={page}{self.market}", "products")
             if not batch:  # 숨긴 상품 때문에 250개보다 적은 쪽이 중간에 있어, 빈 쪽에서만 멈춘다
                 return True
             for p in batch:
                 into[p["id"]] = parse_product(p)
         return False
+
+    def settle(self, country: str) -> str | None:
+        """몰의 본국 가격으로 고정한다. 그냥 읽으면 접속한 나라에 따라 가격과 통화가 달라지는 몰이 있다."""
+        try:
+            meta = self.json("/meta.json")
+        except TimedOut:
+            raise
+        except Blocked:
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        country = meta.get("country") or country
+        if re.fullmatch(r"[A-Z]{2}", str(country)):
+            self.market = f"&country={country}"
+        elif not meta:
+            raise Blocked("몰의 나라를 확인하지 못함")
+        return meta.get("currency")
+
+    def price_currency(self, products: list[Product]) -> str | None:
+        """상품을 열어 가격이 실제로 어느 통화인지 본다. 그사이 내려간 상품일 수 있어 세 개까지 본다."""
+        for p in products[:3]:
+            if found := self._price_currency(p.handle):
+                return found
+        return None
+
+    def _price_currency(self, handle: str) -> str | None:
+        try:
+            product = self.json(f"/products/{urllib.parse.quote(handle)}.json?{self.market.lstrip('&')}".rstrip("?"), "product")
+            return product["variants"][0].get("price_currency")
+        except (Blocked, KeyError, IndexError, TypeError):
+            return None
 
     def sale_pages(self) -> list[tuple[str, str, int]]:
         found = []
@@ -182,14 +215,12 @@ class Shop:
         return found
 
 
-def collect(host: str, feeds: list[str] | None = None) -> Catalog:
+def collect(host: str, feeds: list[str] | None = None, country: str = "") -> Catalog:
+    """country는 몰이 자기 나라를 알려 주지 않을 때 쓸 명부의 나라."""
     cat = Catalog(host)
     try:
         shop = Shop(host)
-        try:
-            cat.currency = shop.json("/meta.json", "currency")
-        except Blocked:
-            pass
+        cat.declared = shop.settle(country)
         done = [shop.feed(f, cat.products) for f in feeds or [""]]
     except Blocked as e:
         if isinstance(e, TimedOut) and cat.products:  # 읽은 만큼은 남긴다
@@ -199,6 +230,7 @@ def collect(host: str, feeds: list[str] | None = None) -> Catalog:
         return cat
     # 나눠 받은 몰은 모든 상품을 덮었는지 알 수 없어, 사라진 상품을 판정하지 않는다
     cat.complete = all(done) and not feeds
+    cat.currency = shop.price_currency(list(cat.products.values()))
     try:
         cat.sale_pages = shop.sale_pages()
     except Blocked as e:

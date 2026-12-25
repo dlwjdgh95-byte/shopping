@@ -1,6 +1,7 @@
 """가격 DB(SQLite). 매일 전체를 저장하지 않고, 가격이나 재고가 바뀐 날만 events에 한 줄 남긴다."""
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 import statistics
 from dataclasses import dataclass
@@ -28,6 +29,10 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS sale_pages(
   host TEXT, handle TEXT, published_at TEXT, products INTEGER, first_seen TEXT,
   PRIMARY KEY(host, handle, published_at)) WITHOUT ROWID;
+-- 최저가 알림을 보낸 추천 상품
+CREATE TABLE IF NOT EXISTS alerts(host TEXT, handle TEXT, day TEXT, price INTEGER, PRIMARY KEY(host, handle));
+-- 몰은 읽혔는데 못 찾은 추천 상품. told=1은 알림을 보냄
+CREATE TABLE IF NOT EXISTS lost(host TEXT, handle TEXT, since TEXT, told INTEGER DEFAULT 0, PRIMARY KEY(host, handle));
 """
 MISSES = 2      # 이만큼 연달아 안 보이면 내려간 것으로 본다(쪽을 넘기는 사이 한 번 빠질 수 있음)
 SHRINK = 0.7    # 상품 수가 직전의 70% 아래로 줄면 잘못 읽은 것으로 의심한다
@@ -67,22 +72,42 @@ def summarize(cat: Catalog) -> tuple[int, int, int | None]:
     return len(best), len(sale), round(statistics.median(sale)) if sale else None
 
 
+def _lasting(db: sqlite3.Connection, host: str, good: str, day: str, status: str, note: str = "%") -> bool:
+    """제대로 읽은 날(good) 뒤로 같은 문제가 두 번 넘게, 일주일 동안 이어졌으면 정말 바뀐 것으로 받아들인다."""
+    n, first = db.execute("SELECT count(*), min(day) FROM runs WHERE host=? AND day>? AND day<? AND status=? AND note LIKE ?",
+                          (host, good, day, status, note)).fetchone()
+    return n >= 2 and (dt.date.fromisoformat(day) - dt.date.fromisoformat(first)).days >= SUSPECT_DAYS
+
+
 def save(db: sqlite3.Connection, day: str, name: str, cat: Catalog) -> Result:
     """몰 하나의 하루치를 한 번에 저장한다. 중간에 실패하면 그 몰은 전날 상태로 남는다."""
     last = db.execute("SELECT status FROM runs WHERE host=? AND day<? ORDER BY day DESC LIMIT 1",
                       (cat.host, day)).fetchone()
     size = db.execute("SELECT products, day FROM runs WHERE host=? AND day<? AND status IN ('ok','partial') "
                       "ORDER BY day DESC LIMIT 1", (cat.host, day)).fetchone()
-    # 줄어든 채로 일주일이 지나면 정말 줄어든 것으로 받아들인다
-    shrunk = size and db.execute("SELECT count(*) FROM runs WHERE host=? AND day>? AND day<? AND status='suspect'",
-                                 (cat.host, size[1], day)).fetchone()[0]
     counted = db.execute("SELECT 1 FROM runs WHERE host=? AND day=? AND status='ok'", (cat.host, day)).fetchone()
     res = Result("ok", last[0] if last else None, products=len(cat.products), note=cat.note)
+    known = db.execute("SELECT currency FROM shops WHERE host=?", (cat.host,)).fetchone()
+    known = known and known[0]
+    cat.currency = cat.currency or known or cat.declared
+    moved = size and known and cat.currency != known
+    if not cat.error and cat.products and not cat.currency:
+        cat.error = "가격의 통화를 확인하지 못함"
+    if not cat.error and moved:  # 값이 바뀐 것처럼 기록하지 않고, 일주일 넘게 이어지면 새 통화로 기록을 다시 시작한다
+        if not _lasting(db, cat.host, size[1], day, "failed", "통화가 %"):
+            cat.error = f"통화가 {known}에서 {cat.currency}(으)로 바뀜"
+        else:
+            with db:
+                db.execute("DELETE FROM events WHERE variant_id IN (SELECT variant_id FROM variants WHERE host=?)", (cat.host,))
+                db.execute("DELETE FROM variants WHERE host=?", (cat.host,))
+                db.execute("DELETE FROM alerts WHERE host=?", (cat.host,))
+    if cat.error:
+        cat.currency = known
     if not cat.error and not cat.products:
         cat.error = "상품이 0개"
     if cat.error:
         res.status, res.note, res.products = "failed", cat.error, 0
-    elif size and len(cat.products) < size[0] * SHRINK and shrunk < SUSPECT_DAYS:
+    elif size and len(cat.products) < size[0] * SHRINK and not _lasting(db, cat.host, size[1], day, "suspect"):
         res.status, res.note = "suspect", f"상품 수가 {size[0]:,}개에서 {len(cat.products):,}개로 줄어듦"
     elif not cat.complete:
         res.status = "partial"
