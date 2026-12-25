@@ -1,0 +1,66 @@
+name: pricedb
+
+# 매일 한국 시간 오전 6시 40분쯤 국내외 편집샵 전 상품을 받아 바뀐 것만 DB에 쌓는다. 손으로도 실행 가능.
+on:
+  schedule:
+    - cron: "40 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pricedb
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: price-db
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 어제까지의 DB 받기
+        run: |
+          # 릴리스가 아직 없을 때만 새로 시작한다. 그 밖의 오류에서 새로 시작하면 쌓은 기록을 잃는다.
+          if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>err.txt); then
+            cat err.txt
+            grep -q "release not found" err.txt
+            gh release create "$TAG" --latest=false --title "가격 DB" --notes "국내외 편집샵 가격 기록(SQLite). 사용법은 docs/pricedb.md"
+            exit 0
+          fi
+          last=$(echo "$assets" | grep '^pricedb-.*\.sqlite\.gz$' | sort | tail -1 || true)
+          if [ -n "$last" ]; then
+            gh release download "$TAG" --pattern "$last" --output pricedb.sqlite.gz
+            gunzip pricedb.sqlite.gz
+          fi
+      - name: 수집
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 -m pricedb --db pricedb.sqlite --csv data/daily.csv
+      - name: DB 올리기
+        run: |
+          test "$(sqlite3 pricedb.sqlite 'PRAGMA integrity_check')" = ok
+          name="pricedb-$(TZ=Asia/Seoul date +%F).sqlite.gz"
+          gzip -c pricedb.sqlite > "$name"
+          gh release upload "$TAG" "$name" --clobber
+          # 최근 7일과 매달 1일 것만 남긴다
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep '^pricedb-.*\.sqlite\.gz$' | sort | head -n -7 \
+            | { grep -v -- '-01\.sqlite\.gz$' || true; } \
+            | while read -r old; do gh release delete-asset "$TAG" "$old" --yes; done
+      - name: 하루 요약 커밋
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/daily.csv
+          git diff --cached --quiet && exit 0
+          git commit -m "pricedb: 하루 요약"
+          for i in 1 2 3; do git pull --rebase && git push && exit 0; sleep 5; done
+          exit 1
