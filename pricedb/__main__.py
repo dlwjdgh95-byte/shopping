@@ -108,12 +108,8 @@ def main() -> int:
             print(f"추천 상품 확인 실패: {type(e).__name__}: {e}")
     db.close()
     print(f"{day}: {ok}/{len(results)}곳, 상품 {sum(r.products for _, r in results):,}개")
-    if new := problems(results):
-        text = "가격 DB: 읽지 못했거나 이상한 몰\n" + "\n".join(new)
-        try:
-            print(text if telegram(text) else f"(텔레그램 설정 없음)\n{text}")
-        except OSError as e:  # 알림 실패로 하루치 기록을 버리지 않는다
-            print(f"텔레그램 전송 실패({type(e).__name__})\n{text}")
+    if new := problems(results):  # 텔레그램에는 최저가만 보내고, 이것은 실행 기록에만 남긴다
+        print("읽지 못했거나 이상한 몰\n" + "\n".join(new))
     return 0 if healthy else 1
 
 
