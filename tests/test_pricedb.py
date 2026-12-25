@@ -1,10 +1,11 @@
+import csv
 import io
 import urllib.error
 
 import pytest
 
 from pricedb import __main__ as cli
-from pricedb import fetch, store
+from pricedb import fetch, korea, store, woo
 from pricedb.fetch import Catalog, Product, Variant
 
 HOST = "shop.test"
@@ -168,3 +169,58 @@ def test_csv_replaces_same_day(tmp_path):
     cli.write_csv(path, "2026-01-02", [("가", store.Result("ok", None, products=9))])
     assert [line.split(",")[:4] for line in path.read_text().splitlines()[1:]] == [
         ["2026-01-01", "가", "ok", "1"], ["2026-01-02", "가", "ok", "9"]]
+
+
+def test_registry_is_consistent():
+    with (cli.ROOT / "data/shops.csv").open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len({r["host"] for r in rows}) == len(rows)
+    for r in rows:
+        assert r["collect"] in ("yes", "no")
+        assert r["platform"] in ("shopify", "cafe24", "woo") and r["ships"] if r["collect"] == "yes" else r["reason"]
+
+
+def test_collect_picks_reader_by_platform(monkeypatch):
+    monkeypatch.setattr(fetch, "collect", lambda host, feeds: ("shopify", feeds))
+    monkeypatch.setattr(korea, "collect", lambda host: "cafe24")
+    monkeypatch.setattr(woo, "collect", lambda host: "woo")
+    pick = lambda platform, feeds="": cli.collect({"host": HOST, "platform": platform, "feeds": feeds})
+    assert [pick("cafe24"), pick("woo"), pick("shopify", "* shirts")] == ["cafe24", "woo", ("shopify", ["", "shirts"])]
+
+
+CAFE24 = """<li id="anchorBoxId_{no}"><a href="/product/{slug}/{no}/category/1/"><img alt="관심상품 등록 전"></a>
+<a href="/product/detail.html?product_no={no}"><span class="displaynone">상품명 :</span> {name}</a>
+<ul><li><b>브랜드</b> : <span>가나</span></li></ul><i class="displaynone">Sold out</i> 판매가 : {price} {rest}</li>"""
+
+
+def cafe24_item(no, slug="wool-knit", name="울 니트", price="100,000원", rest=""):
+    return CAFE24.format(no=no, slug=slug, name=name, price=price, rest=rest)
+
+
+def test_cafe24_list():
+    page = (cafe24_item(1, rest="할인판매가 : 70,000원 (30,000원 할인) 배송비 3,000원")
+            + cafe24_item(2, name="") + cafe24_item(3, rest="SOLD OUT") + cafe24_item(4, price="문의"))
+    worded = set()
+    items = korea.parse_list(HOST, page, worded)
+    assert [(p.title, p.variants[0].price, p.variants[0].compare_at) for p in items.values()] == [
+        ("울 니트", 7000000, 10000000), ("wool knit", 10000000, None), ("울 니트", 10000000, None)]
+    assert {p.vendor for p in items.values()} == {"가나"}
+    assert worded == {fetch.local_id(HOST, 3)}
+
+
+def test_cafe24_walks_categories_until_nothing_new(monkeypatch):
+    pages = {"/robots.txt": "", "/": '<a href="/product/list.html?cate_no=10">상의</a><a href="/category/outer/20/">',
+             "/product/list.html?cate_no=10&page=1": cafe24_item(1) + cafe24_item(2),
+             "/product/list.html?cate_no=10&page=2": cafe24_item(3, rest="품절"),
+             "/product/list.html?cate_no=20&page=1": cafe24_item(1)}
+    monkeypatch.setattr(fetch, "get", lambda url: pages.get(url.removeprefix(f"https://{HOST}"), ""))
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    cat = korea.collect(HOST)
+    assert [p.variants[0].available for p in cat.products.values()] == [True, True, False]
+    assert (cat.currency, cat.complete, cat.error) == ("KRW", False, None)
+
+
+def test_woo_product():
+    p = woo.parse(HOST, {"id": 7, "name": "Oxford &amp; Co", "permalink": "https://shop.test/p/", "is_in_stock": True,
+                         "prices": {"price": "7000", "regular_price": "10000", "currency_minor_unit": 2}})
+    assert (p.title, p.variants[0].price, p.variants[0].compare_at) == ("Oxford & Co", 7000, 10000)

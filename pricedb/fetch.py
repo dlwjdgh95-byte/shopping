@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import re
@@ -108,6 +109,12 @@ def allowed(rules: list[tuple[str, bool]], path: str) -> bool:
     return best[1]
 
 
+def local_id(host: str, no: int) -> int:
+    """몰 안에서만 유일한 번호를 DB 전체에서 겹치지 않게 바꾼다. Shopify 번호(2^53 미만)와도 겹치지 않는다."""
+    digest = hashlib.sha256(f"{host}/{no}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") >> 2 | 1 << 61
+
+
 def cents(value) -> int | None:
     return round(float(value) * 100) if value not in (None, "") else None
 
@@ -131,12 +138,17 @@ class Shop:
                 raise
             self.rules = []
 
-    def json(self, path: str, key: str):
+    def text(self, path: str) -> str:
         if not allowed(self.rules, path):
             raise Blocked("robots.txt가 막음")
         time.sleep(DELAY)
+        return get(f"https://{self.host}{path}")
+
+    def json(self, path: str, key: str | None = None):
+        body = self.text(path)
         try:
-            return json.loads(get(f"https://{self.host}{path}"))[key]
+            data = json.loads(body)
+            return data if key is None else data[key]
         except (ValueError, KeyError, TypeError) as e:
             raise Blocked("상품 목록이 아님(봇 확인 화면일 수 있음)") from e
 

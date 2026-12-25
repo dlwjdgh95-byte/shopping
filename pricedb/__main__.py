@@ -11,13 +11,29 @@ import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import yaml
-
-from . import fetch, store
+from . import fetch, korea, store, woo
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KST = dt.timezone(dt.timedelta(hours=9))
 HEADER = ["day", "shop", "status", "products", "in_stock", "on_sale", "median_discount", "changes", "note"]
+
+
+THREADS = 48  # 몰마다 1초씩 쉬므로, 동시에 여는 몰 수가 전체 시간을 정한다
+
+
+def load_shops(path: pathlib.Path = ROOT / "data/shops.csv") -> list[dict]:
+    """명부에서 collect가 yes인 몰만."""
+    with path.open(encoding="utf-8", newline="") as f:
+        return [r for r in csv.DictReader(f) if r["collect"] == "yes"]
+
+
+def collect(shop: dict) -> fetch.Catalog:
+    if shop["platform"] == "cafe24":
+        return korea.collect(shop["host"])
+    if shop["platform"] == "woo":
+        return woo.collect(shop["host"])
+    # feeds의 *는 몰 전체 목록
+    return fetch.collect(shop["host"], ["" if f == "*" else f for f in shop["feeds"].split()])
 
 
 def telegram(text: str) -> bool:
@@ -57,14 +73,14 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", help="이 몰만(host)")
     args = ap.parse_args()
 
-    shops = yaml.safe_load((ROOT / "data/shops.yaml").read_text(encoding="utf-8"))["shops"]
+    shops = load_shops()
     if args.only:
         shops = [s for s in shops if s["host"] in args.only]
     day = dt.datetime.now(KST).date().isoformat()
     db = store.connect(args.db)
     results = []
-    with ThreadPoolExecutor(12) as pool:
-        jobs = {pool.submit(fetch.collect, s["host"], s.get("feeds")): s for s in shops}
+    with ThreadPoolExecutor(THREADS) as pool:
+        jobs = {pool.submit(collect, s): s for s in shops}
         for job in as_completed(jobs):
             shop = jobs.pop(job)  # 받은 목록을 바로 비워 메모리를 아낀다
             try:
