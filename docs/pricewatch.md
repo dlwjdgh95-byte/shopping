@@ -1,7 +1,8 @@
 # 핫딜 감시 (pricewatch)
 
 해외 몰에서 **내 사이즈 재고가 있고 정가 대비 30% 이상 할인**인 상품이 나오면 텔레그램으로 알려 줍니다.
-GitHub Actions가 매시간 돌립니다(`.github/workflows/pricewatch.yml`).
+
+**지금은 꺼져 있습니다(2026-12-25).** 위시리스트 상품만 감시하기로 했기 때문입니다. 다시 켜는 방법은 `data/watch.yaml`에 있습니다.
 
 ```
 pip install pyyaml
@@ -34,15 +35,15 @@ python3 -m pricewatch             # 새 딜만 텔레그램으로 보내고 data
 ## 대상 몰과 접속 확인 (2026-12-01, 클라우드에서 직접 접속)
 | 사이트 | 결과 | 방법 |
 |---|---|---|
-| YMC 공식몰 (youmustcreate.com) | 가격·사이즈별 재고 읽힘 | **감시 중** |
-| Union Los Angeles (Kapital 등) | 읽힘 | **감시 중** (Kapital) |
+| YMC 공식몰 (youmustcreate.com) | 가격·사이즈별 재고 읽힘 | 읽을 수 있음(꺼 둠) |
+| Union Los Angeles (Kapital 등) | 읽힘 | 읽을 수 있음(꺼 둠) (Kapital) |
 | Goodhood, Cultizm(orSlow) | 읽힘, 상품이 2,500개 이상이라 매시간 전체 읽기는 과함 | 필요하면 추가 |
 | Engineered Garments 공식 | 온라인 판매 없음(브랜드 사이트) | 취급 편집숍으로 |
 | SSENSE, Grailed | Cloudflare 봇 확인으로 차단 | 사이트 자체 알림(위시리스트 세일 메일, Grailed 찜 가격 인하 알림) |
 | Mr Porter | 403 차단 | 사이트 자체 알림 |
 | eBay | 공식 Browse API(개발자 키 필요) | 다음 단계 |
-| PayPay 플리마(일본 중고) | 검색·상세 페이지 읽힘(robots 허용 범위) | **감시 중** (Buyee로 구매) |
-| 라쿠마(일본 중고) | 검색·상세 페이지 읽힘 | **감시 중** (Buyee로 구매) |
+| PayPay 플리마(일본 중고) | 검색·상세 페이지 읽힘(robots 허용 범위) | 읽을 수 있음(꺼 둠) (Buyee로 구매) |
+| 라쿠마(일본 중고) | 검색·상세 페이지 읽힘 | 읽을 수 있음(꺼 둠) (Buyee로 구매) |
 | 메루카리 | 검색 결과가 robots.txt로 막힌 API(/v2/)에서만 나옴 | 불가 |
 | Buyee·ZenMarket·FromJapan의 메루카리 검색 | 자동 접속 403 | 불가 |
 

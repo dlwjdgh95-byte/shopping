@@ -1,9 +1,9 @@
 name: pricewatch
 
-# 매시 정각 근처(GitHub 예약 실행은 몇 분 늦을 수 있음). 손으로도 실행 가능.
+# 위시리스트 상품만 감시하기로 해서 매시간 실행을 꺼 둠(data/watch.yaml 참고). 손으로는 실행 가능.
 on:
-  schedule:
-    - cron: "17 * * * *"
+  # schedule:
+  #   - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:

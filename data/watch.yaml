@@ -60,39 +60,45 @@ shops:
       outer: ["2", "3"]
       top: ["3"]
 
+# 2026-12-25부터 모두 꺼 둠: 위시리스트 상품만 감시하기로 해서, 몰 전체와 중고 검색 알림은 보내지 않는다.
+# 위시리스트 상품의 가격은 가격 DB(docs/pricedb.md) 쪽에서 본다.
+# 다시 켜려면 아래 두 줄을 지우고 필요한 조건의 주석을 푼 뒤, .github/workflows/pricewatch.yml의 schedule도 켠다.
+watches: []
+flea: []
+
 # 무엇을 볼지. shop + (vendors / types / keywords / tags 중 원하는 조건). 비워 둔 조건은 전부 통과.
-watches:
-  - shop: ymc
-    types: [Jumpers, Cardigans, Shoes, Boots, Trousers, Jackets, Coats]
-    tags: [Mens]   # 여성용 전용 상품은 같은 L이라도 치수가 달라 제외(남녀 공용은 포함)
-  - shop: union_la
-    vendors: [Kapital]
+# watches:
+#   - shop: ymc
+#     types: [Jumpers, Cardigans, Shoes, Boots, Trousers, Jackets, Coats]
+#     tags: [Mens]   # 여성용 전용 상품은 같은 L이라도 치수가 달라 제외(남녀 공용은 포함)
+#   - shop: union_la
+#     vendors: [Kapital]
 
 # 일본 중고 마켓(Buyee로 대리 구매 가능). market: paypay(PayPay 플리마) | rakuma(라쿠마)
 # 메루카리는 자동으로 읽을 길이 막혀 있어 없음(docs/pricewatch.md).
 # query: 검색어(브랜드+종류로 구체적으로), brands: 브랜드명이 판매자 브랜드나 제목에 있어야 함,
 # category: sizes의 분류(또는 sizes: [..]로 직접 지정)(사이즈 표기가 내 사이즈가 아니면 제외, 표기 없으면 "확인 필요"로 알림),
 # exclude: 제목에 있으면 제외할 말(협업 제품 등), max_price: 엔화 상한. 처음 보는 매물이거나 값이 내려갔을 때만 알림.
-flea:
-  - market: paypay
-    query: YMC ニット
-    brands: [YMC, You Must Create]
-    category: knit
-    max_price: 15000
-  - market: rakuma
-    query: YMC ニット
-    brands: [YMC, You Must Create]
-    category: knit
-    max_price: 15000
-  - market: paypay
-    query: エンジニアードガーメンツ ジャケット
-    brands: [Engineered Garments, エンジニアードガーメンツ]
-    exclude: [UNIQLO, ユニクロ, GU]
-    sizes: [M]   # 옷장 EG 아우터 5벌 모두 M
-    max_price: 25000
-  - market: rakuma
-    query: エンジニアードガーメンツ ジャケット
-    brands: [Engineered Garments, エンジニアードガーメンツ]
-    exclude: [UNIQLO, ユニクロ, GU]
-    sizes: [M]   # 옷장 EG 아우터 5벌 모두 M
-    max_price: 25000
+# flea:
+#   - market: paypay
+#     query: YMC ニット
+#     brands: [YMC, You Must Create]
+#     category: knit
+#     max_price: 15000
+#   - market: rakuma
+#     query: YMC ニット
+#     brands: [YMC, You Must Create]
+#     category: knit
+#     max_price: 15000
+#   - market: paypay
+#     query: エンジニアードガーメンツ ジャケット
+#     brands: [Engineered Garments, エンジニアードガーメンツ]
+#     exclude: [UNIQLO, ユニクロ, GU]
+#     sizes: [M]   # 옷장 EG 아우터 5벌 모두 M
+#     max_price: 25000
+#   - market: rakuma
+#     query: エンジニアードガーメンツ ジャケット
+#     brands: [Engineered Garments, エンジニアードガーメンツ]
+#     exclude: [UNIQLO, ユニクロ, GU]
+#     sizes: [M]   # 옷장 EG 아우터 5벌 모두 M
+#     max_price: 25000
