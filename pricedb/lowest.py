@@ -1,6 +1,6 @@
 """추세로 본 최저가 판정. 위시리스트 알림(picks)이 쓴다.
 
-지금 값이 기록 이후 최저이고, 그 몰에서 가장 깊은 편인 할인일 때만 최저가로 본다.
+지금 값이 기록 이후 최저이고, 그 몰이 보통 내리는 폭만큼은 내렸을 때만 최저가로 본다.
 세일 초반의 얕은 할인에서 알리지 않기 위해서다.
 """
 from __future__ import annotations
@@ -13,15 +13,15 @@ MIN_SALE = 10       # 할인 상품이 이보다 적은 몰은 분포를 믿지 
 ENOUGH_DAYS = 60    # 이보다 짧은 기록으로는 "기록상 최저"라고 말하지 않는다. 임시값
 
 
-def floor(p90: int | None) -> int:
+def floor(usual: int | None) -> int:
     """이 할인율부터 그 몰의 최저가로 본다."""
-    return max(MIN_DISCOUNT, p90 or 0)
+    return max(MIN_DISCOUNT, usual or 0)
 
 
-def is_lowest(price: float, regular: float | None, low: float | None, p90: int | None,
+def is_lowest(price: float, regular: float | None, low: float | None, usual: int | None,
               alerted: float | None = None) -> bool:
     """low: 기록된 최저가. alerted: 이미 알린 값. 같은 값으로 돌아온 것은 다시 알리지 않는다."""
-    if not regular or price <= 0 or round(100 * (1 - price / regular)) < floor(p90):
+    if not regular or price <= 0 or round(100 * (1 - price / regular)) < floor(usual):
         return False
     return (low is None or price <= low) and (alerted is None or price < alerted)
 
@@ -31,8 +31,8 @@ def since_text(since: str, today: str) -> str:
     return f"{days}일 기록 중 최저" if days >= ENOUGH_DAYS else f"기록 시작 후 최저({days}일째)"
 
 
-def deep(db: sqlite3.Connection, host: str, seen: set[int] | None = None) -> int | None:
-    """그 몰에서 지금 살 수 있는 할인 상품의 상위 10%가 시작되는 할인율. seen은 오늘 읽은 사이즈."""
+def depth(db: sqlite3.Connection, host: str, seen: set[int] | None = None) -> tuple[int | None, int | None]:
+    """그 몰에서 지금 살 수 있는 할인 상품의 할인율 (중앙값, 상위 10%가 시작되는 값). seen은 오늘 읽은 사이즈."""
     best: dict[int, int] = {}
     for vid, pid, off in db.execute(
             "SELECT variant_id, product_id, CAST(round(100.0*(compare_at-price)/compare_at) AS INTEGER) FROM variants "
@@ -40,7 +40,9 @@ def deep(db: sqlite3.Connection, host: str, seen: set[int] | None = None) -> int
         if seen is None or vid in seen:
             best[pid] = max(best.get(pid, 0), off)
     offs = sorted(best.values())
-    return offs[int(0.9 * (len(offs) - 1))] if len(offs) >= MIN_SALE else None
+    if len(offs) < MIN_SALE:
+        return None, None
+    return offs[(len(offs) - 1) // 2], offs[int(0.9 * (len(offs) - 1))]
 
 
 def lows(db: sqlite3.Connection, host: str, product_id: int) -> dict[int, tuple[str, int | None, int]]:

@@ -121,7 +121,7 @@ def url(pick: dict) -> str:
     return f"https://{pick['host']}" + (pick["handle"] if pick["handle"].startswith("/") else f"/products/{pick['handle']}")
 
 
-def message(s: State, day: str, p90: int | None, won: dict[str, float]) -> str:
+def message(s: State, day: str, best: int | None, won: dict[str, float]) -> str:
     p, off = s.pick, store.discount(s.price, s.regular)
     amount = f"{s.price / 100:,.0f} {s.currency}"
     krw, guess = in_won(s, won)
@@ -135,8 +135,8 @@ def message(s: State, day: str, p90: int | None, won: dict[str, float]) -> str:
     else:
         lines.append(f"{amount}(배송비와 세금 별도)")
     lines.append(f"내 사이즈 재고: {', '.join(s.sizes)}")
-    if p90:
-        lines.append(f"이 몰에서 깊은 편인 할인은 {p90}%부터입니다.")
+    if best and best > off:
+        lines.append(f"이 몰에는 {best}% 넘게 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
 
 
@@ -161,12 +161,12 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
             lost.append(pick)
         if not s or not s.sizes:
             continue
-        p90 = lowest.deep(db, pick["host"], seen)
-        if not lowest.is_lowest(s.price, s.regular, s.low, p90, before and before[0]):
+        usual, best = lowest.depth(db, pick["host"], seen)
+        if not lowest.is_lowest(s.price, s.regular, s.low, usual, before and before[0]):
             continue
         won = won or rates()
         try:
-            done = send(message(s, day, p90, won))
+            done = send(message(s, day, best, won))
         except OSError as e:
             print(f"텔레그램 전송 실패({type(e).__name__}): {pick['name']}")
             continue
@@ -192,13 +192,13 @@ def main() -> None:
         if not s:
             print(pick["pick"], pick["shop"], "DB에 없음")
             continue
-        p90 = lowest.deep(db, pick["host"])
+        usual, best = lowest.depth(db, pick["host"])
         krw, guess = in_won(s, won)
         off = store.discount(s.price, s.regular)
-        print(pick["pick"], pick["shop"], f"{s.price / 100:,.0f} {s.currency}", f"{off}%", f"기준 {lowest.floor(p90)}%",
+        print(pick["pick"], pick["shop"], f"{s.price / 100:,.0f} {s.currency}", f"{off}%", f"기준 {lowest.floor(usual)}%",
               f"{krw:,}원{guess} → {landed(krw, pick, won['USD'])}" if krw else "원화 가격 없음",
               s.sizes or "내 사이즈 없음",
-              "최저가" if s.sizes and lowest.is_lowest(s.price, s.regular, s.low, p90) else "")
+              "최저가" if s.sizes and lowest.is_lowest(s.price, s.regular, s.low, usual) else "")
 
 
 if __name__ == "__main__":
