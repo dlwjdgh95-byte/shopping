@@ -411,7 +411,8 @@ def test_landed_cost():
     assert picks.landed(200000, pick(), 1300)[0] == round(210000 * 1.13 * 1.1)
     assert picks.landed(200000, pick(**{"from": "US"}), 1300)[0] == 210000
     assert picks.landed(900000, pick(tax="포함"), 1300)[0] == 910000
-    assert "배송비" in picks.landed(100000, pick(ship_krw=""), 1300)[1]
+    assert picks.landed(100000, pick(ship_krw=""), 1300) == (150000, "150달러 이하라 면세, 배송비는 5만 원으로 어림")
+    assert picks.landed(100000, pick(ship_krw="", tax="국내"), 1300) == (100000, "배송비 별도")
 
 
 def test_my_size():
@@ -475,3 +476,19 @@ def test_pick_without_list_price_uses_highest_seen(db):
     store.save(db, "2026-01-02", "몰", catalog({1: (5000, None, True)}))
     s = picks.look(db, pick())
     assert (s.price, s.regular, s.low) == (5000, 10000, 5000)
+
+
+@pytest.mark.parametrize("other, alerted", [(8000, True), (4000, False)])
+def test_only_the_cheapest_shop_alerts(db, monkeypatch, other, alerted):
+    monkeypatch.setattr(picks, "load", lambda: [pick(), pick(host="other.test", shop="다른 몰")])
+    monkeypatch.setattr(picks, "rates", lambda: {"USD": 1300.0, "GBP": 1700.0})
+    monkeypatch.setattr(picks, "korea_price", lambda p, v: None)
+    store.save(db, "2026-01-01", "몰", catalog({1: (5000, 10000, True)}))
+    rival = catalog({2: (other, None, True)})
+    rival.host, rival.products[2].handle = "other.test", "h1"
+    store.save(db, "2026-01-01", "다른 몰", rival)
+    sent = []
+    picks.run(db, "2026-01-01", lambda text: sent.append(text) or True, {1, 2})
+    assert bool(sent) is alerted
+    if alerted:
+        assert "다른 곳: 다른 몰 약 146,000원" in sent[0]

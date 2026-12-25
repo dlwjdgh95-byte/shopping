@@ -17,6 +17,7 @@ from .fetch import Blocked, Shop, get
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DUTY, VAT = 0.13, 0.10  # 옷과 머플러의 관세율, 부가세율
+SHIP_GUESS = 50000      # 배송비를 모르는 해외 몰에 쓰는 값. 확인한 곳은 3만 6천~7만 4천 원
 LOST_DAYS = 2           # 이만큼 이어서 못 찾으면 알린다
 USD_KRW = 1338          # 환율을 못 받았을 때 쓰는 값
 
@@ -74,10 +75,11 @@ def look(db: sqlite3.Connection, pick: dict, seen: set[int] | None = None) -> St
 
 def landed(goods: int, pick: dict, usd: float) -> tuple[int, str]:
     """한국에서 받는 금액(원)과 설명."""
-    ship = int(pick["ship_krw"]) if pick["ship_krw"] else 0
-    note = "" if pick["ship_krw"] else ", 배송비는 확인 못 해 뺀 금액"
-    if pick["tax"] == "국내":
-        return goods + ship, "배송비 포함" if pick["ship_krw"] else "배송비 별도"
+    home = pick["tax"] == "국내"
+    ship = int(pick["ship_krw"] or (0 if home else SHIP_GUESS))
+    note = "" if pick["ship_krw"] else ", 배송비 별도" if home else f", 배송비는 {SHIP_GUESS // 10000}만 원으로 어림"
+    if home:
+        return goods + ship, note.removeprefix(", ") or "배송비 포함"
     if pick["tax"] == "포함":
         return goods + ship, "관세·부가세 포함" + note
     limit = 200 if pick["from"] == "US" else 150
@@ -121,28 +123,45 @@ def url(pick: dict) -> str:
     return f"https://{pick['host']}" + (pick["handle"] if pick["handle"].startswith("/") else f"/products/{pick['handle']}")
 
 
-def message(s: State, day: str, best: int | None, won: dict[str, float]) -> str:
+@dataclass
+class Offer:
+    """한 가게의 값을 한국에서 받는 금액으로 바꾼 것."""
+    state: State
+    krw: int | None
+    total: float   # 원화로 못 바꾸면 무한대
+    how: str
+    guess: str
+
+
+def offer(s: State, won: dict[str, float]) -> Offer:
+    krw, guess = in_won(s, won)
+    total, how = landed(krw, s.pick, won["USD"]) if krw else (float("inf"), "")
+    return Offer(s, krw, total, how, guess)
+
+
+def message(o: Offer, others: list[Offer], day: str, best: int | None) -> str:
+    s = o.state
     p, off = s.pick, store.discount(s.price, s.regular)
     amount = f"{s.price / 100:,.0f} {s.currency}"
-    krw, guess = in_won(s, won)
-    if s.currency == "KRW":
-        amount = ""
     lines = [f"최저가: {p['brand']} {p['name']}", f"{p['shop']}, {off}% 할인, {lowest.since_text(s.since, day)}"]
-    if krw:
-        total, how = landed(krw, p, won["USD"])
-        paid = f"({', '.join(filter(None, [amount, guess]))})" if amount else ""
-        lines.append(f"{krw:,}원{paid}, 한국에서 받는 금액 약 {total:,}원({how})")
+    if o.krw:
+        paid = "" if s.currency == "KRW" else f"({', '.join(filter(None, [amount, o.guess]))})"
+        lines.append(f"{o.krw:,}원{paid}, 한국에서 받는 금액 약 {o.total:,}원({o.how})")
     else:
         lines.append(f"{amount}(배송비와 세금 별도)")
     lines.append(f"내 사이즈 재고: {', '.join(s.sizes)}")
+    if others := sorted((x for x in others if x.krw), key=lambda x: x.total):
+        lines.append("다른 곳: " + ", ".join(f"{x.state.pick['shop']} 약 {x.total:,}원" for x in others[:3]))
     if best and best > off:
         lines.append(f"이 몰에는 {best}% 이상 내린 상품도 있어 더 내려갈 수 있습니다.")
     return "\n".join([*lines, url(p)])
 
 
 def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
-    """최저가가 된 추천 상품을 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
-    sent, won, lost = 0, None, []
+    """최저가가 된 추천 상품을, 파는 가게 중 가장 싼 곳일 때만 알리고 보낸 수를 돌려준다. 보내지 못한 것은 다음 날 다시 본다."""
+    sent, lost = 0, []
+    stock: dict[str, list[State]] = {}  # 상품별로 내 사이즈가 있는 가게
+    low: list[tuple[State, int | None]] = []
     read = {h for (h,) in db.execute("SELECT host FROM runs WHERE day=? AND status!='failed'", (day,))}
     for pick in load():
         if pick["host"] not in read:
@@ -161,18 +180,26 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
             lost.append(pick)
         if not s or not s.sizes:
             continue
+        stock.setdefault(pick["pick"], []).append(s)
         usual, best = lowest.depth(db, pick["host"], seen)
-        if not lowest.is_lowest(s.price, s.regular, s.low, usual, before and before[0]):
+        if lowest.is_lowest(s.price, s.regular, s.low, usual, before and before[0]):
+            low.append((s, best))
+    won = rates() if low else {}
+    offers = {n: [offer(s, won) for s in stock[n]] for n in {s.pick["pick"] for s, _ in low}}
+    for s, best in low:
+        same = offers[s.pick["pick"]]
+        mine = next(o for o in same if o.state is s)
+        if mine.total > min(o.total for o in same):  # 다른 가게가 더 싸면 알리지 않는다
+            print(f"더 싼 곳이 있어 알리지 않음: {s.pick['name']}({s.pick['shop']})")
             continue
-        won = won or rates()
         try:
-            done = send(message(s, day, best, won))
+            done = send(message(mine, [o for o in same if o is not mine], day, best))
         except OSError as e:
-            print(f"텔레그램 전송 실패({type(e).__name__}): {pick['name']}")
+            print(f"텔레그램 전송 실패({type(e).__name__}): {s.pick['name']}")
             continue
         if done:
             with db:
-                db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (*key, day, s.price))
+                db.execute("INSERT OR REPLACE INTO alerts VALUES(?,?,?,?)", (s.pick["host"], s.pick["handle"], day, s.price))
             sent += 1
     # 주소나 사이즈 표기가 바뀐 상품은 알릴 수 없으므로, 못 찾았다고 한 번 알린다
     if lost and send("위시리스트에서 못 찾은 상품\n" + "\n".join(f"{p['name']}({p['shop']}) {url(p)}" for p in lost)):
