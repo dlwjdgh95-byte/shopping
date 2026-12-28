@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 
-from .fetch import Blocked, Catalog, Product, Shop, TimedOut, Variant, local_id
+from .fetch import Blocked, Catalog, Product, Shop, Variant, local_id, stopped
 
 SIZE = 100
 MAX_PAGES = 300
@@ -23,25 +23,13 @@ def parse(host: str, p: dict) -> Product:
 
 def collect(host: str) -> Catalog:
     cat = Catalog(host)
+
+    def use(p: dict) -> None:
+        item = parse(host, p)
+        cat.products[item.id] = item
+        cat.currency = p["prices"]["currency_code"]
     try:
-        shop = Shop(host)
-        for page in range(1, MAX_PAGES + 1):
-            batch = shop.json(f"/wp-json/wc/store/v1/products?per_page={SIZE}&page={page}")
-            if not isinstance(batch, list):
-                raise Blocked("상품 목록이 아님")
-            if not batch:  # 숨긴 상품 때문에 중간 쪽이 덜 찰 수 있어, 빈 쪽에서만 멈춘다
-                return cat
-            for p in batch:
-                item = parse(host, p)
-                cat.products[item.id] = item
-                cat.currency = p["prices"]["currency_code"]
-        cat.complete = False
-    except TimedOut as e:
-        cat.complete = False
-        if cat.products:  # 읽은 만큼은 남긴다
-            cat.note = "시간 초과로 일부만 읽음"
-        else:
-            cat.error = str(e)
+        cat.complete = Shop(host).pages(f"/wp-json/wc/store/v1/products?per_page={SIZE}&page={{page}}", None, MAX_PAGES, use)
     except (Blocked, KeyError, ValueError) as e:
-        cat.error, cat.complete = str(e) or type(e).__name__, False
+        return stopped(cat, e)
     return cat

@@ -5,17 +5,13 @@ python3 -m pricedb.picks --db 파일    지금 상태를 표로 출력(알림 �
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-import pathlib
-import re
 import sqlite3
 from dataclasses import dataclass
 
-from . import lowest, store
+from . import data, korea, lowest, store
 from .fetch import Blocked, Shop, get
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 DUTY, VAT = 0.13, 0.10  # 옷과 머플러의 관세율, 부가세율
 SHIP_GUESS = 50000      # 배송비를 모르는 해외 몰에 쓰는 값. 확인한 곳은 3만 6천~7만 4천 원
 USD_KRW = 1338          # 환율을 못 받았을 때 쓰는 값
@@ -33,9 +29,8 @@ class State:
     since: str
 
 
-def load(path: pathlib.Path = ROOT / "data/picks.csv") -> list[dict]:
-    with path.open(encoding="utf-8", newline="") as f:
-        return [r for r in csv.DictReader(f) if r["watch"] == "yes"]
+def load() -> list[dict]:
+    return [r for r in data.rows("picks.csv") if r["watch"] == "yes"]
 
 
 def my_size(size: str, wanted: str) -> bool:
@@ -50,8 +45,8 @@ def korean_numbers() -> dict[str, list[int]]:
     """몰별로 상품 화면까지 열어 볼 카페24 상품 번호."""
     out: dict[str, list[int]] = {}
     for p in load():
-        if p["platform"] == "cafe24" and (m := re.search(r"product_no=(\d+)", p["handle"])):
-            out.setdefault(p["host"], []).append(int(m[1]))
+        if p["platform"] == "cafe24" and (no := korea.product_no(p["handle"])):
+            out.setdefault(p["host"], []).append(no)
     return out
 
 
@@ -70,6 +65,18 @@ def look(db: sqlite3.Connection, pick: dict, seen: set[int] | None = None) -> St
     regular = best[3] if store.discount(best[2], best[3]) else high
     sizes = named or (["단일 사이즈"] if best[4] else [])
     return State(pick, best[0], best[2], regular, best[6], sizes, low, since)
+
+
+@dataclass
+class Verdict:
+    low: bool            # 내 사이즈가 있고 최저가인지
+    usual: int | None    # 그 몰의 할인율 중앙값
+    best: int | None     # 그 몰의 상위 10% 할인율
+
+
+def judge(db: sqlite3.Connection, s: State, seen: set[int] | None = None, alerted: float | None = None) -> Verdict:
+    usual, best = lowest.depth(db, s.pick["host"], seen)
+    return Verdict(bool(s.sizes) and lowest.is_lowest(s.price, s.regular, s.low, usual, alerted), usual, best)
 
 
 def landed(goods: int, pick: dict, usd: float) -> tuple[int, str]:
@@ -178,9 +185,9 @@ def run(db: sqlite3.Connection, day: str, send, seen: set[int]) -> int:
         if not s or not s.sizes:
             continue
         stock.setdefault(pick["pick"], []).append(s)
-        usual, best = lowest.depth(db, pick["host"], seen)
-        if lowest.is_lowest(s.price, s.regular, s.low, usual, before and before[0]):
-            low.append((s, best))
+        verdict = judge(db, s, seen, before and before[0])
+        if verdict.low:
+            low.append((s, verdict.best))
     won = rates() if low else {}
     for name in dict.fromkeys(s.pick["pick"] for s, _ in low):
         same = sorted((offer(s, won) for s in stock[name]), key=lambda o: o.total)
@@ -219,13 +226,13 @@ def main() -> None:
         if not s:
             print(pick["pick"], pick["shop"], "DB에 없음")
             continue
-        usual, best = lowest.depth(db, pick["host"])
+        verdict = judge(db, s)
         krw, guess = in_won(s, won)
         off = store.discount(s.price, s.regular)
-        print(pick["pick"], pick["shop"], f"{s.price / 100:,.0f} {s.currency}", f"{off}%", f"기준 {lowest.floor(usual)}%",
+        print(pick["pick"], pick["shop"], f"{s.price / 100:,.0f} {s.currency}", f"{off}%", f"기준 {lowest.floor(verdict.usual)}%",
               f"{krw:,}원{guess} → {landed(krw, pick, won['USD'])}" if krw else "원화 가격 없음",
               s.sizes or "내 사이즈 없음",
-              "최저가" if s.sizes and lowest.is_lowest(s.price, s.regular, s.low, usual) else "")
+              "최저가" if verdict.low else "")
 
 
 if __name__ == "__main__":

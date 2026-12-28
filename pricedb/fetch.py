@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 USER_AGENT = "personal-price-watcher/0.1"
@@ -163,16 +164,24 @@ class Shop:
         except (ValueError, KeyError, TypeError) as e:
             raise Blocked("상품 목록이 아님(봇 확인 화면일 수 있음)") from e
 
+    def pages(self, path: str, key: str | None, limit: int, use: Callable[[dict], None]) -> bool:
+        """path의 {page}를 쪽 번호로 바꿔 가며 항목마다 use를 부른다. 끝까지 보면 True, limit쪽에서 잘리면 False."""
+        for page in range(1, limit + 1):
+            batch = self.json(path.replace("{page}", str(page)), key)
+            if not isinstance(batch, list):
+                raise Blocked("상품 목록이 아님")
+            if not batch:  # 숨긴 상품 때문에 덜 찬 쪽이 중간에 있어, 빈 쪽에서만 멈춘다
+                return True
+            for item in batch:
+                use(item)
+        return False
+
     def feed(self, collection: str, into: dict[int, Product]) -> bool:
         """목록 하나를 끝까지 받는다. 100쪽에서 잘리면 False."""
+        def use(p: dict) -> None:
+            into[p["id"]] = parse_product(p)
         base = f"/collections/{collection}/products.json" if collection else "/products.json"
-        for page in range(1, MAX_PAGES + 1):
-            batch = self.json(f"{base}?limit={PAGE}&page={page}{self.market}", "products")
-            if not batch:  # 숨긴 상품 때문에 250개보다 적은 쪽이 중간에 있어, 빈 쪽에서만 멈춘다
-                return True
-            for p in batch:
-                into[p["id"]] = parse_product(p)
-        return False
+        return self.pages(f"{base}?limit={PAGE}&page={{page}}{self.market}", "products", MAX_PAGES, use)
 
     def settle(self, country: str) -> str | None:
         """몰의 본국 가격으로 고정한다. 그냥 읽으면 접속한 나라에 따라 가격과 통화가 달라지는 몰이 있다."""
@@ -206,13 +215,22 @@ class Shop:
 
     def sale_pages(self) -> list[tuple[str, str, int]]:
         found = []
-        for page in range(1, 31):
-            batch = self.json(f"/collections.json?limit={PAGE}&page={page}", "collections")
-            if not batch:
-                break
-            found += [(c["handle"], c["published_at"], c.get("products_count") or 0)
-                      for c in batch if c.get("published_at") and SALE.search(c["handle"])]
+
+        def use(c: dict) -> None:
+            if c.get("published_at") and SALE.search(c["handle"]):
+                found.append((c["handle"], c["published_at"], c.get("products_count") or 0))
+        self.pages(f"/collections.json?limit={PAGE}&page={{page}}", "collections", 30, use)
         return found
+
+
+def stopped(cat: Catalog, e: Exception) -> Catalog:
+    """읽다가 멈춘 몰. 시간이 다 된 것이면 읽은 만큼은 남긴다."""
+    cat.complete = False
+    if isinstance(e, TimedOut) and cat.products:
+        cat.note = "시간 초과로 일부만 읽음"
+    else:
+        cat.error = str(e) or type(e).__name__
+    return cat
 
 
 def collect(host: str, feeds: list[str] | None = None, country: str = "") -> Catalog:
@@ -223,11 +241,7 @@ def collect(host: str, feeds: list[str] | None = None, country: str = "") -> Cat
         cat.declared = shop.settle(country)
         done = [shop.feed(f, cat.products) for f in feeds or [""]]
     except Blocked as e:
-        if isinstance(e, TimedOut) and cat.products:  # 읽은 만큼은 남긴다
-            cat.note, cat.complete = "시간 초과로 일부만 읽음", False
-            return cat
-        cat.error, cat.complete = str(e), False
-        return cat
+        return stopped(cat, e)
     # 나눠 받은 몰은 모든 상품을 덮었는지 알 수 없어, 사라진 상품을 판정하지 않는다
     cat.complete = all(done) and not feeds
     cat.currency = shop.price_currency(list(cat.products.values()))
