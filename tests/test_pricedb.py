@@ -125,7 +125,6 @@ def test_collect_reads_past_short_pages(monkeypatch):
             '{"collections":[{"handle":"winter-sale","published_at":"2026-12-16","products_count":5},'
             '{"handle":"coats","published_at":"2026-01-01"}]}',
         "/collections.json?limit=250&page=2": '{"collections":[]}',
-        "/products/h.json?": "",
     })
     cat = fetch.collect(HOST)
     assert cat.complete and sorted(cat.products) == [1, 2]

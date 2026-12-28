@@ -14,7 +14,7 @@ import json
 import re
 import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from . import fetch
 from .core import my_sizes, norm
@@ -35,7 +35,6 @@ class Listing:
     price: int
     url: str
     size: str | None = None
-    extra: dict = field(default_factory=dict)
 
     @property
     def key(self) -> str:
