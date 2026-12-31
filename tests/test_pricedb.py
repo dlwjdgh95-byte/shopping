@@ -1,4 +1,3 @@
-import csv
 import io
 import json
 import urllib.error
@@ -6,7 +5,7 @@ import urllib.error
 import pytest
 
 from pricedb import __main__ as cli
-from pricedb import fetch, korea, lowest, picks, store, woo
+from pricedb import data, fetch, korea, lowest, picks, store, woo
 from pricedb.fetch import Catalog, Product, Variant
 
 HOST = "shop.test"
@@ -100,12 +99,13 @@ Disallow: /products.json
     assert not fetch.allowed([("/*.json", False)], "/products.json")
 
 
-def fake_site(monkeypatch, pages):
+def fake_site(monkeypatch, pages, missing=None):
+    """missing은 pages에 없는 주소의 내용. 없으면 404."""
     def get(url, timeout=0):
-        path = url.split(HOST, 1)[1]
-        if path not in pages:
+        found = pages.get(url.removeprefix(f"https://{HOST}"), missing)
+        if found is None:
             raise fetch.Blocked("HTTP 404")
-        return pages[path]
+        return found
     monkeypatch.setattr(fetch, "get", get)
     monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
 
@@ -125,7 +125,6 @@ def test_collect_reads_past_short_pages(monkeypatch):
             '{"collections":[{"handle":"winter-sale","published_at":"2026-12-16","products_count":5},'
             '{"handle":"coats","published_at":"2026-01-01"}]}',
         "/collections.json?limit=250&page=2": '{"collections":[]}',
-        "/products/h.json?": "",
     })
     cat = fetch.collect(HOST)
     assert cat.complete and sorted(cat.products) == [1, 2]
@@ -175,8 +174,7 @@ def test_csv_replaces_same_day(tmp_path):
 
 
 def test_registry_is_consistent():
-    with (cli.ROOT / "data/shops.csv").open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = data.rows("shops.csv")
     assert len({r["host"] for r in rows}) == len(rows)
     for r in rows:
         assert r["collect"] in ("yes", "no")
@@ -216,8 +214,7 @@ def test_cafe24_walks_categories_until_nothing_new(monkeypatch):
              "/product/list.html?cate_no=10&page=1": cafe24_item(1) + cafe24_item(2),
              "/product/list.html?cate_no=10&page=2": cafe24_item(3, rest="품절"),
              "/product/list.html?cate_no=20&page=1": cafe24_item(1)}
-    monkeypatch.setattr(fetch, "get", lambda url: pages.get(url.removeprefix(f"https://{HOST}"), ""))
-    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    fake_site(monkeypatch, pages, missing="")
     cat = korea.collect(HOST)
     assert [p.variants[0].available for p in cat.products.values()] == [True, True, False]
     assert (cat.currency, cat.complete, cat.error) == ("KRW", False, None)
@@ -258,8 +255,7 @@ def test_cafe24_category_overlapping_new_arrivals(monkeypatch):
              "/product/list.html?cate_no=1&page=1": cafe24_item(1),
              "/product/list.html?cate_no=2&page=1": cafe24_item(1),
              "/product/list.html?cate_no=2&page=2": cafe24_item(2)}
-    monkeypatch.setattr(fetch, "get", lambda url: pages.get(url.removeprefix(f"https://{HOST}"), ""))
-    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    fake_site(monkeypatch, pages, missing="")
     assert len(korea.collect(HOST).products) == 2
 
 
@@ -387,10 +383,14 @@ def pick(**kw):
             "handle": "h1", "sizes": "L", "ship_krw": "10000", "tax": "별도", "from": "GB", **kw}
 
 
-def test_pick_alerts_once_until_cheaper(db, monkeypatch):
-    monkeypatch.setattr(picks, "load", lambda: [pick()])
+def fake_rates(monkeypatch):
     monkeypatch.setattr(picks, "rates", lambda: {"USD": 1300.0, "GBP": 1700.0})
     monkeypatch.setattr(picks, "korea_price", lambda p, v: None)
+
+
+def test_pick_alerts_once_until_cheaper(db, monkeypatch):
+    monkeypatch.setattr(picks, "load", lambda: [pick()])
+    fake_rates(monkeypatch)
     sent = []
 
     def day(d, price, ok=True, available=True):
@@ -441,8 +441,7 @@ def test_cafe24_wanted_page_wins_over_list(monkeypatch):
     detail = '"product:price:amount" content="90000"'
     page = {"/": '<a href="/product/list.html?cate_no=1">', "/product/detail.html?product_no=5": detail,
             "/product/list.html?cate_no=1&page=1": cafe24_item(5)}
-    monkeypatch.setattr(fetch, "get", lambda url: page.get(url.removeprefix(f"https://{HOST}"), ""))
-    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    fake_site(monkeypatch, page, missing="")
     (p,) = korea.collect(HOST, [5]).products.values()
     assert (p.title, p.variants[0].price) == ("울 니트", 9000000)
 
@@ -478,8 +477,7 @@ def test_pick_without_list_price_uses_highest_seen(db):
 
 def test_one_alert_per_product_points_to_the_cheapest(db, monkeypatch):
     monkeypatch.setattr(picks, "load", lambda: [pick(), pick(host="other.test", shop="다른 몰"), pick(host="down.test", shop="닫힌 몰")])
-    monkeypatch.setattr(picks, "rates", lambda: {"USD": 1300.0, "GBP": 1700.0})
-    monkeypatch.setattr(picks, "korea_price", lambda p, v: None)
+    fake_rates(monkeypatch)
     sent = []
 
     def day(d, mine, other):
@@ -496,3 +494,34 @@ def test_one_alert_per_product_points_to_the_cheapest(db, monkeypatch):
     # 할인 조건에는 안 들지만 더 싼 가게가 있으면 맨 위에 적는다
     assert day("2026-01-03", (4500, 10000, True), (4000, 4100, True)) == 1
     assert sent[1].splitlines()[1].startswith("지금 더 싼 곳: 다른 몰 약 78,000원")
+
+
+def test_telegram_waits_and_retries_only_when_told(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    waits, answers = [], []
+
+    def urlopen(req, timeout):
+        code, body = answers.pop(0)
+        if code == 200:
+            return io.BytesIO(b"{}")
+        raise urllib.error.HTTPError("u", code, "", {}, io.BytesIO(body))
+    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(cli.time, "sleep", waits.append)
+    answers[:] = [(429, b'{"parameters":{"retry_after":3}}'), (429, b"?"), (200, b"")]
+    assert cli.telegram("x") and waits == [3, 5]
+    for answers[:] in ([(400, b"")], [(429, b"")] * 3):
+        with pytest.raises(OSError):
+            cli.telegram("x")
+        assert not answers
+
+
+def test_woo_timeout_keeps_what_was_read(monkeypatch):
+    def json_(self, path, key=None):
+        if path.endswith("&page=1"):
+            return [{"id": 1, "name": "a", "permalink": "", "prices": {"price": "1", "regular_price": "1", "currency_code": "EUR"}}]
+        raise fetch.TimedOut("시간 초과")
+    monkeypatch.setattr(fetch, "get", lambda url: "")
+    monkeypatch.setattr(fetch.Shop, "json", json_)
+    cat = woo.collect(HOST)
+    assert (len(cat.products), cat.complete, cat.error, cat.note) == (1, False, None, "시간 초과로 일부만 읽음")

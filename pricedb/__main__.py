@@ -8,12 +8,13 @@ import json
 import os
 import pathlib
 import sys
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import fetch, korea, picks, store, woo
+from . import data, fetch, korea, picks, store, woo
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
 KST = dt.timezone(dt.timedelta(hours=9))
 HEADER = ["day", "shop", "status", "products", "in_stock", "on_sale", "median_discount", "changes", "note"]
 
@@ -21,10 +22,9 @@ HEADER = ["day", "shop", "status", "products", "in_stock", "on_sale", "median_di
 THREADS = 48  # 몰마다 1초씩 쉬므로, 동시에 여는 몰 수가 전체 시간을 정한다
 
 
-def load_shops(path: pathlib.Path = ROOT / "data/shops.csv") -> list[dict]:
+def load_shops() -> list[dict]:
     """명부에서 collect가 yes인 몰만."""
-    with path.open(encoding="utf-8", newline="") as f:
-        return [r for r in csv.DictReader(f) if r["collect"] == "yes"]
+    return [r for r in data.rows("shops.csv") if r["collect"] == "yes"]
 
 
 def collect(shop: dict, wanted: list[int] = ()) -> fetch.Catalog:
@@ -43,8 +43,18 @@ def telegram(text: str) -> bool:
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage",
                                  data=json.dumps({"chat_id": chat, "text": text[:4000]}).encode(),
                                  headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=30).read()
-    return True
+    for last in (False, False, True):
+        try:
+            urllib.request.urlopen(req, timeout=30).read()
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or last:
+                raise
+            try:  # 너무 자주 보냈다는 답에는 알려 준 만큼 쉬고 다시 보낸다
+                wait = int(json.loads(e.read())["parameters"]["retry_after"])
+            except (ValueError, KeyError, TypeError):
+                wait = 5
+            time.sleep(min(wait, 60))
 
 
 def problems(results: list[tuple[str, store.Result]]) -> list[str]:

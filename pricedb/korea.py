@@ -40,6 +40,15 @@ _lock = threading.Lock()
 _next = 0.0
 
 
+def product_path(no: int) -> str:
+    return f"/product/detail.html?product_no={no}"
+
+
+def product_no(path: str) -> int | None:
+    m = re.search(r"product_no=(\d+)", path)
+    return int(m[1]) if m else None
+
+
 def take_turn() -> None:
     global _next
     with _lock:
@@ -98,7 +107,7 @@ def parse_list(host: str, page: str, worded: set[int]) -> dict[int, Product]:
         brand = BRAND_ROW.search(raw)
         brand = LABEL.sub("", plain(brand[1])) if brand else ""
         pid = local_id(host, no)
-        out[pid] = Product(pid, brand, title, f"/product/detail.html?product_no={no}", "",
+        out[pid] = Product(pid, brand, title, product_path(no), "",
                            [Variant(pid, pid, "", "", price[0] * 100, price[1] and price[1] * 100, not ICON.search(raw))])
         if SOLD_OUT.search(plain(HIDDEN.sub(" ", raw))):
             worded.add(pid)
@@ -131,7 +140,7 @@ def parse_product(host: str, no: int, page: str) -> Product | None:
                         else bool(re.search(r"is_soldout_icon\s*=\s*'F'", page)))]
     variants += [Variant(local_id(host, f"{no}/{size}"), pid, size, "", price * 100, regular, ok)
                  for size, ok in sizes.items()]
-    return Product(pid, "", plain(title[1]) if title else str(no), f"/product/detail.html?product_no={no}", "", variants)
+    return Product(pid, "", plain(title[1]) if title else str(no), product_path(no), "", variants)
 
 
 def read_wanted(shop: Shop, wanted: list[int], cat: Catalog) -> dict[int, Product]:
@@ -139,7 +148,7 @@ def read_wanted(shop: Shop, wanted: list[int], cat: Catalog) -> dict[int, Produc
     for no in wanted:
         take_turn()
         try:
-            product = parse_product(shop.host, no, shop.text(f"/product/detail.html?product_no={no}"))
+            product = parse_product(shop.host, no, shop.text(product_path(no)))
         except (Blocked, ValueError, KeyError, AttributeError) as e:
             product, cat.note = None, f"추천 상품 {no}을 못 읽음: {e}"
         if product:
@@ -147,58 +156,71 @@ def read_wanted(shop: Shop, wanted: list[int], cat: Catalog) -> dict[int, Produc
     return out
 
 
+def categories(shop: Shop) -> dict[str, str]:
+    """첫 화면에 걸린 분류. 분류 번호 -> 목록 화면 이름."""
+    take_turn()
+    out: dict[str, str] = {}
+    for name, a, b in CATEGORY.findall(shop.text("/")):
+        if "magazine" not in name:
+            out.setdefault(a or b, name or "list")
+    if not out:
+        raise Blocked("분류 목록을 찾지 못함")
+    return out
+
+
+def read_lists(shop: Shop, cat: Catalog, worded: set[int]) -> None:
+    """분류마다 쪽을 넘기며 cat을 채운다."""
+    requests = 0
+    for no, name in categories(shop).items():
+        before, stale = set(), 0
+        for page in range(1, 1000):
+            if requests >= MAX_REQUESTS:
+                cat.note = f"하루 요청 한도 {MAX_REQUESTS}회까지만 읽음"
+                return
+            requests += 1
+            take_turn()
+            try:
+                items = parse_list(shop.host, shop.text(f"/product/{name}.html?cate_no={no}&page={page}"), worded)
+            except Blocked as e:
+                if "HTTP 404" in str(e):
+                    break
+                raise
+            new = items.keys() - cat.products.keys()
+            cat.products.update(items)
+            stale = 0 if new else stale + 1
+            # 마지막 쪽이거나, 다른 분류에서 이미 다 본 분류. 신상품 분류와 앞쪽만 겹칠 수 있어 세 쪽까지 본다
+            if not items or items.keys() == before or stale == STALE_PAGES:
+                break
+            before = set(items)
+
+
+def mark_sold_out(cat: Catalog, worded: set[int]) -> None:
+    """품절 글자가 있는 상품을 품절로 바꾼다. 거의 모든 상품에 있으면 화면 틀의 글자로 보고 믿지 않는다."""
+    if len(worded) / max(1, len(cat.products)) <= 0.9:
+        for pid in worded:
+            cat.products[pid].variants[0].available = False
+    elif all(p.variants[0].available for p in cat.products.values()):
+        cat.note = (cat.note + " 품절 표시를 구분하지 못함").strip()
+
+
 def collect(host: str, wanted: list[int] = ()) -> Catalog:
     """wanted는 상품 화면까지 열어 볼 상품 번호."""
-    detail: dict[int, Product] = {}
     cat = Catalog(host, "KRW", complete=False)  # 분류에 안 걸린 상품이 있을 수 있어 전부라고 보지 않는다
+    detail: dict[int, Product] = {}
     worded: set[int] = set()
     try:
         take_turn()
         shop = Shop(host)
         detail = read_wanted(shop, wanted, cat)
-        queue: dict[str, str] = {}  # 분류 번호 -> 목록 화면 이름
-        take_turn()
-        for name, a, b in CATEGORY.findall(shop.text("/")):
-            if "magazine" not in name:
-                queue.setdefault(a or b, name or "list")
-        if not queue:
-            raise Blocked("분류 목록을 찾지 못함")
-        requests = 0
-        for no, name in queue.items():
-            before, stale = set(), 0
-            for page in range(1, 1000):
-                if requests >= MAX_REQUESTS:
-                    cat.note = f"하루 요청 한도 {MAX_REQUESTS}회까지만 읽음"
-                    break
-                requests += 1
-                take_turn()
-                try:
-                    items = parse_list(host, shop.text(f"/product/{name}.html?cate_no={no}&page={page}"), worded)
-                except Blocked as e:
-                    if "HTTP 404" in str(e):
-                        break
-                    raise
-                new = items.keys() - cat.products.keys()
-                cat.products.update(items)
-                stale = 0 if new else stale + 1
-                # 마지막 쪽이거나, 다른 분류에서 이미 다 본 분류. 신상품 분류와 앞쪽만 겹칠 수 있어 세 쪽까지 본다
-                if not items or items.keys() == before or stale == STALE_PAGES:
-                    break
-                before = set(items)
+        read_lists(shop, cat, worded)
     except Blocked as e:
         if not cat.products:
             cat.error = str(e)
-        else:
-            cat.note = f"중간에 멈춤: {e}"
-    share = len(worded) / max(1, len(cat.products))
-    if share <= 0.9:
-        for pid in worded:
-            cat.products[pid].variants[0].available = False
-    elif all(p.variants[0].available for p in cat.products.values()):
-        cat.note = (cat.note + " 품절 표시를 구분하지 못함").strip()
-    if not cat.error:
-        for pid, product in detail.items():
-            if listed := cat.products.get(pid):
-                product.vendor, product.title = listed.vendor, listed.title
-            cat.products[pid] = product
+            return cat
+        cat.note = f"중간에 멈춤: {e}"
+    mark_sold_out(cat, worded)
+    for pid, product in detail.items():
+        if listed := cat.products.get(pid):
+            product.vendor, product.title = listed.vendor, listed.title
+        cat.products[pid] = product
     return cat
